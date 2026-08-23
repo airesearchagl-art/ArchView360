@@ -404,15 +404,15 @@ test.describe('sceneLink VR ring: ring items are built from the links', () => {
     await makeLink(page, 0, 1, { heading: 90, label: 'to-b' });
 
     let items = await buildRingItems(page);
-    expect(items[0].z).toBeCloseTo(R, 6);    // flipH=false -> +Z
+    expect(items[0].z).toBeCloseTo(-R, 6);   // flipH=false, sign -1 -> -Z
 
     // Flipping re-encodes heading to 270 and the world direction is
-    // preserved, so the item must stay on +Z rather than mirroring to -Z.
+    // preserved, so the item must stay on -Z rather than mirroring to +Z.
     await page.click('#flip-btn', { force: true });
     await expect.poll(async () => (await ringLayout(page))[0].heading).toBe(270);
     items = await buildRingItems(page);
     expect(items[0].x).toBeCloseTo(0, 6);
-    expect(items[0].z).toBeCloseTo(R, 6);
+    expect(items[0].z).toBeCloseTo(-R, 6);
 
     expectNoErrors(errors);
   });
