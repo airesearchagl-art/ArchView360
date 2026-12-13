@@ -19,6 +19,7 @@ const JSZip = require('jszip');
 const { gotoApp, expectNoErrors, enterEditor } = require('./helpers');
 
 const FIXTURE_A = path.join(__dirname, '..', 'fixtures', 'fixture-a.png');
+const FIXTURE_B = path.join(__dirname, '..', 'fixtures', 'fixture-b.png');
 const FIXTURE_C = path.join(__dirname, '..', 'fixtures', 'fixture-c.png');
 
 // 4 x 4 x 4 grid of small coloured Gaussians, 0.5 m apart, around the origin.
@@ -232,14 +233,19 @@ test.describe('3DGS walkthrough', () => {
   test('cancelled merge of a panorama + 3DGS ZIP does not offer the walkthrough', async ({ page }) => {
     await gotoApp(page);
     await enterEditor(page);
-    await page.locator('#file-input').setInputFiles(FIXTURE_A);
+    const fileInput = page.locator('#file-input');
+    await fileInput.setInputFiles(FIXTURE_A); // empty -> clean, 1 scene
+    await fileInput.setInputFiles(FIXTURE_B); // additive -> dirty
     await expect(page.locator('#dirty-indicator')).toBeVisible();
 
     await page.locator('#zip-import-input').setInputFiles(zipFile('mixed.zip', await buildMixedZip()));
     await expect(page.locator('#dirty-confirm-modal')).toBeVisible();
     await page.click('#dirty-confirm-cancel-btn', { force: true });
     await expect(page.locator('#dirty-confirm-modal')).toBeHidden();
+    // Give a (wrongly) resolved import a moment to load the module and offer.
+    await page.waitForTimeout(1000);
     await expect(page.locator('#wt-offer-btn')).toHaveCount(0);
     await expect(page.locator('#wt-overlay')).toHaveCount(0);
+    expect(await page.evaluate(() => window.__archview360Walkthrough === undefined)).toBe(true);
   });
 });
