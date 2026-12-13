@@ -8847,6 +8847,8 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     if (projectWasEmpty) markProjectClean('プロジェクトを開く');
     else markProjectDirty('JSON/ZIP読み込み');
     showToast(`復元完了: シーン ${restoredScenes} / 平面図 ${restoredFPs} / マーカー ${restoredMk} / 比較セット ${restoredCs}`);
+
+    return true; // v2.24: lets the ZIP path tell a finished import from a cancelled one
   }
 
   // ============================================================
@@ -8864,12 +8866,18 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
       showGlobalError(`ZIPファイルの読み込みに失敗しました: ${err.message}`);
       return;
     }
+    // 3DGS walkthrough (v2.24): any offer/overlay from a previous ZIP goes.
+    _walkthroughReset();
 
     // Locate project.json anywhere in the archive (root or subfolder)
     const entries = Object.keys(zip.files).filter(name => !zip.files[name].dir);
+    const hasSplats = entries.some(n => WALKTHROUGH_SPLAT_RE.test(n));
     const jsonEntryName = entries.find(n => /(^|\/)project\.json$/i.test(n))
       || entries.find(n => n.toLowerCase().endsWith('.json'));
     if (!jsonEntryName) {
+      // A ZIP with only 3DGS files (no project.json) opens straight into the
+      // walkthrough with default settings.
+      if (hasSplats) { _walkthroughSetup(zip, null, entries); return; }
       showGlobalError('ZIP内にproject.jsonが見つかりませんでした。');
       return;
     }
@@ -8906,11 +8914,68 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     ].filter(Boolean);
     const missing = expectedNames.filter(n => !availableNames.has(n));
 
+    // 3DGS walkthrough (v2.24): a project with 3DGS data but no panoramas or
+    // floor plans skips the panorama import entirely and opens the walkthrough.
+    const hasWalkthrough = hasSplats || (importData && importData.walkthrough != null);
+    if (hasWalkthrough && !(importData.scenes || []).length && !(importData.floorplans || []).length) {
+      _walkthroughSetup(zip, importData, entries);
+      return;
+    }
+
     _importData = importData;
-    _doImportWithFiles(fileList);
+    const importDone = _doImportWithFiles(fileList);
 
     if (missing.length) {
       showToast(`一部の画像がZIP内に見つかりませんでした: ${missing.join(', ')}`);
+    }
+    // Panoramas + 3DGS in one project: import as usual, then offer the
+    // walkthrough next to the viewer (only if the import wasn't cancelled).
+    if (hasWalkthrough) {
+      importDone.then((ok) => { if (ok) _walkthroughSetup(zip, importData, entries); });
+    }
+  }
+
+  // ============================================================
+  // 3DGS Walkthrough hook (v2.24)
+  // ============================================================
+  // All walkthrough code lives in walkthrough/ and vendor/spark/ and is
+  // fetched with a dynamic import() only when a ZIP actually holds 3DGS data,
+  // so panorama-only use never downloads it. The walkthrough runs in its own
+  // overlay/renderer/XR session; the only coupling here is pausing this
+  // viewer's render loop while it is open. Format: docs/walkthrough-3dgs.md.
+  const WALKTHROUGH_SPLAT_RE = /\.(sog|spz|ply|splat|ksplat|rad)$/i;
+  let _walkthroughModule = null;
+
+  function _walkthroughReset() {
+    if (_walkthroughModule) _walkthroughModule.reset();
+  }
+
+  async function _walkthroughSetup(zip, importData, entryNames) {
+    try {
+      if (!_walkthroughModule) {
+        showToast('3DGSウォークスルーを準備中…');
+        _walkthroughModule = await import('./walkthrough/walkthrough.js');
+      }
+    } catch (err) {
+      showGlobalError(`3DGSウォークスルーの読み込みに失敗しました: ${err.message}`);
+      return;
+    }
+    const result = _walkthroughModule.setupFromZip({
+      zip,
+      importData,
+      entryNames,
+      hasPanorama: () => scenes.length > 0,
+      onEnter: () => { stopRender(); },
+      onExit: () => {
+        if (scenes.length) startRender();
+        else showToast('3DGSウォークスルーを閉じました');
+      },
+      notify: (msg) => showToast(msg),
+    });
+    if (!result.opened && !result.offered && result.errors.length) {
+      showGlobalError(`3DGSデータを読み込めませんでした: ${result.errors.join(' / ')}`);
+    } else if (result.offered) {
+      showToast('このプロジェクトには3DGSデータがあります。左下のボタンでウォークスルーに切り替えられます');
     }
   }
 
