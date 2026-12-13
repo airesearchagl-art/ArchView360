@@ -15,8 +15,8 @@ ArchView360 today shows still 360° panoramas rendered per scene (SketchUp → D
 - **Auto mode.** Without a `walkthrough` section, each splat file becomes a room, so a ZIP with only a `.sog` works.
 - **VR defaults.** Framebuffer scale 0.5 (Spark's XR default) and foveation on, for Quest 3 performance; adjustable with `xrFramebufferScale`.
 - **Controls.** Desktop WASD + mouse drag; Quest left stick walks along the head direction, right stick snap-turns (30°), A/X and B/Y switch rooms. No teleport, collision or floor-plan linkage yet.
-- **Export.** Carrying splats through export was left out of W1 to keep the change small; a warning was added instead.
+- **Export.** First shipped as a warning only; replaced in `a3b0b49` by a real carry-over (splats at their original entry paths, stored uncompressed; `walkthrough` section verbatim). Only the deliberate clear-all drops the 3DGS data; recovery paths keep it.
 
 ## Roadmap context
 
-W0 policy (done) → **W1 viewer integration (this PR)** → W2 first trial (hallway + 1 room, 20–30 D5 views) → W3 machine quality review (held-out views, PSNR/SSIM/LPIPS) → W4 data-size check on Quest 3 (~700k Gaussians) → W5 storage/distribution (keep 3DGS in exported ZIPs; APK only if needed).
+W0 policy (done) → **W1 viewer integration (this PR)** → W2 first trial (hallway + 1 room, 20–30 D5 views) → W3 machine quality review (held-out views, PSNR/SSIM/LPIPS) → W4 data-size check on Quest 3 (~700k Gaussians) → W5 storage/distribution (offline cache; APK only if needed; keeping 3DGS in exported ZIPs is done in W1).

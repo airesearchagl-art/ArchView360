@@ -12,8 +12,8 @@
 | PR | #66 (Draft) — https://github.com/airesearchagl-art/ArchView360/pull/66 |
 | Task ID | `3dgs-walkthrough-w1` |
 | Base | `main` at `8b7a0f84980f07928e5a0afbef4b2967cf9f4c13` (v2.23.0) |
-| Code under review | `65f93055d41b846c2d5eaafe81931c4960f36f41` |
-| Review head | The PR head that contains this file. The commit that added this file changes only `docs/handoffs/3dgs-walkthrough-w1/`; code equals `65f9305…`. If the PR head is later than that, compare the extra commits before reusing evidence. |
+| Code under review | `a3b0b4982a2580d47ce891a7c57aef5808843cce` |
+| Review head | The PR head that contains this file. The commit that last changed this file changes only `docs/handoffs/3dgs-walkthrough-w1/`; code equals `a3b0b49…`. If the PR head is later than that, compare the extra commits before reusing evidence. |
 | Risk Tier | **Tier 2** (vendors ~11k lines of minified third-party code that runs in the page, including a Blob-URL Worker and inlined WASM). Merge needs an explicit "merge可" from the Review Agent for the exact head. |
 | data_model_impact | **CHANGE** — adds an optional top-level `walkthrough` section to `project.json` and accepts 3DGS files inside the project ZIP. Additive; existing fields unchanged. |
 
@@ -25,7 +25,7 @@ Does the diff between the base and the review head meet the Contract below, judg
 
 ### May change
 - Add new files under `walkthrough/`, `vendor/spark/`, `docs/`, `tests/e2e/`.
-- In `script.js`: the ZIP import path (`_doImportZipPackage`), a return value at the end of `_doImportWithFiles`, the JSON/ZIP export toasts, and a self-contained walkthrough glue block.
+- In `script.js`: the ZIP import path (`_doImportZipPackage`), a return value at the end of `_doImportWithFiles`, the JSON/ZIP export (3DGS carry-over and toasts), the confirmed clear-all (drops the 3DGS data), and a self-contained walkthrough glue block.
 - `docs/project-json.html` (user manual) for the new field.
 
 ### Must not change
@@ -41,7 +41,7 @@ Does the diff between the base and the review head meet the Contract below, judg
 3. Lifecycle in `walkthrough/walkthrough.js`: open/close, XR session end, renderer/mesh dispose, listener removal, superseded-load guard, keyboard events not leaking to `script.js`.
 4. Import flow: cancelled merge (dirty-confirm "cancel") must not set up the walkthrough; a later panorama-only ZIP clears a stale offer.
 5. Vendored code: provenance and integrity as recorded in `vendor/spark/README.md` (versions, SHA-256, licenses, the import-path rewrites).
-6. Export: JSON/ZIP export do not carry 3DGS data; the toast says so when 3DGS data is loaded.
+6. Export: ZIP export writes each room's splat file back at its original entry path (stored) and copies the `walkthrough` section verbatim, so the exported ZIP reopens into the same walkthrough; JSON export carries the section only. Check that a new project (clear-all) or another ZIP never exports the previous splats, and that WebGL-context recovery does not drop them.
 7. Docs: `docs/walkthrough-3dgs.md` and `docs/project-json.html` match the parser.
 
 ### Review mode
@@ -49,7 +49,7 @@ Does the diff between the base and the review head meet the Contract below, judg
 
 ### Evidence
 - CI (GitHub Actions "Playwright smoke tests"): run 49088807614 on `5c56cfd` — 354 passed, 2 failed. One failure was in the new test file (setup mistake, fixed in `24744e9`); the other was `panorama-orientation.spec.js` › "legacy import -> export -> re-import migrates exactly once" (`sampledU` returned `null`, i.e. texture not yet bound when read). Re-run results for the later heads: see the PR checks.
-- New spec `tests/e2e/walkthrough-3dgs.spec.js`: parser unit checks; panorama-only ZIP makes no walkthrough/Spark requests; splat-only ZIP opens and renders a synthetic 64-Gaussian `.splat` (numSplats 64, WASD moves, room switch); mixed ZIP offers and returns to panorama; export warning; cancelled merge.
+- New spec `tests/e2e/walkthrough-3dgs.spec.js`: parser unit checks; panorama-only ZIP makes no walkthrough/Spark requests; splat-only ZIP opens and renders a synthetic 64-Gaussian `.splat` (numSplats 64, WASD moves, room switch); mixed ZIP offers and returns to panorama; ZIP export round trip (splat bytes equal, section equal, exported ZIP reopens the walkthrough in a fresh tab, JSON export carries the section, panorama-only ZIP afterwards exports no splats); cancelled merge.
 - Local: `node --check` on changed JS; parser checked in Node. **Playwright not run locally** (browser download blocked in the cloud environment).
 - WebXR cannot run in headless Chromium: **nothing on Quest 3 has been verified**.
 
@@ -57,7 +57,7 @@ Does the diff between the base and the review head meet the Contract below, judg
 
 - **Quest 3 Human Gate not done** (merge condition). Steps are in the PR body.
 - Real pipeline output (3DGS-360-AutoPipeline `.sog`) has not been loaded; its orientation and scale are assumed (`opencv`, 1 unit = 1 m).
-- ZIP/JSON export drops 3DGS files and the `walkthrough` section (warning only; keeping them is future work).
+- JSON export cannot carry the splat files themselves (section only; the toast points to the ZIP export). Splat files that no room references are not carried.
 - `vendor/spark/spark.module.min.js` is minified upstream code; its first import lines were rewritten to local paths. Review relies on the recorded SHA-256 and the reproduce commands in `vendor/spark/README.md`.
 - Branch name uses `feat/` instead of the repository's `feature/` prefix (not renamed, to keep the PR and preview URL).
 - Open CI question: the orientation test failure above is on a JSON path this diff does not touch; whether it reproduces is decided by the re-run.
