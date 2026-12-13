@@ -4,8 +4,9 @@
 // lookup, auto mode), the panorama-only ZIP path staying untouched (the
 // walkthrough code is never fetched), a splat-only ZIP opening straight into
 // the walkthrough and actually loading the splat with Spark, a mixed
-// panorama + 3DGS ZIP offering the mode and switching back, and a cancelled
-// merge not leaving a stale offer behind.
+// panorama + 3DGS ZIP offering the mode and switching back, the ZIP export
+// round trip keeping the 3DGS data, and a cancelled merge not leaving a
+// stale offer behind.
 //
 // The splat fixture is generated here in memory: 64 Gaussians in the
 // antimatter15 ".splat" layout (32 bytes each), well under 3 KB — no binary
@@ -230,7 +231,7 @@ test.describe('3DGS walkthrough', () => {
     await expect(page.locator('#wt-offer-btn')).toHaveCount(0);
   });
 
-  test('exporting a project that came with 3DGS data warns that the 3DGS data is not included', async ({ page }) => {
+  test('ZIP export keeps the 3DGS data and walkthrough section, and the exported ZIP opens the walkthrough again', async ({ page, context }) => {
     await gotoApp(page);
     await enterEditor(page);
     await page.locator('#zip-import-input').setInputFiles(zipFile('mixed.zip', await buildMixedZip()));
@@ -238,19 +239,57 @@ test.describe('3DGS walkthrough', () => {
 
     const [download] = await Promise.all([
       page.waitForEvent('download'),
-      page.click('#export-json-btn', { force: true }),
+      page.click('#export-package-btn', { force: true }),
     ]);
-    expect(download.suggestedFilename()).toBe('archview360-project.json');
-    await expect(page.locator('#toast')).toContainText('3DGSデータとウォークスルー設定は含まれません');
+    expect(download.suggestedFilename()).toMatch(/^ArchView360_Project_\d{8}_\d{4}\.zip$/);
+    await expect(page.locator('#toast')).toContainText('3DGSデータとウォークスルー設定を含みます');
 
-    // A panorama-only project gets the plain message.
-    await page.locator('#zip-import-input').setInputFiles(zipFile('pano.zip', await buildPanoramaOnlyZip()));
-    await expect(page.locator('#wt-offer-btn')).toHaveCount(0);
-    await Promise.all([
+    const exported = fs.readFileSync(await download.path());
+    await download.delete();
+    const out = await JSZip.loadAsync(exported);
+    expect(out.file('panoramas/fixture-c.png')).not.toBeNull();
+    const splat = await out.file('splats/room-a.splat').async('nodebuffer');
+    expect(splat.equals(buildTinySplat())).toBe(true);
+    const outJson = JSON.parse(await out.file('project.json').async('string'));
+    expect(outJson.walkthrough).toEqual({
+      units: 'mm', splats: [{ id: 'room-a', file: 'splats/room-a.splat', splatFrame: 'y-up' }],
+    });
+    expect(outJson.scenes.map(s => s.fileName)).toEqual(['fixture-c.png']);
+
+    // JSON export carries the section only, and says the splats need the ZIP.
+    const [jsonDl] = await Promise.all([
       page.waitForEvent('download'),
       page.click('#export-json-btn', { force: true }),
     ]);
-    await expect(page.locator('#toast')).toContainText('プロジェクトをJSONとして書き出しました');
+    const jsonData = JSON.parse(fs.readFileSync(await jsonDl.path(), 'utf8'));
+    await jsonDl.delete();
+    expect(jsonData.walkthrough).toEqual(outJson.walkthrough);
+    await expect(page.locator('#toast')).toContainText('ZIP書き出しを使ってください');
+
+    // The exported ZIP, opened in a fresh tab, offers and loads the walkthrough.
+    const page2 = await context.newPage();
+    const errors2 = await gotoApp(page2);
+    await page2.locator('#zip-import-input').setInputFiles(zipFile('exported.zip', exported));
+    await expect(page2.locator('#viewer-layout')).toBeVisible();
+    await expect(page2.locator('#wt-offer-btn')).toBeVisible({ timeout: 20000 });
+    await page2.click('#wt-offer-btn');
+    await expect.poll(async () => (await wtState(page2))?.status, { timeout: 30000 }).toBe('ready');
+    expect((await wtState(page2)).rooms).toEqual(['room-a']);
+    await page2.locator('#wt-overlay .wt-close').click();
+    expectNoErrors(errors2);
+    await page2.close();
+
+    // After a panorama-only ZIP replaces it, export carries no 3DGS data.
+    await page.locator('#zip-import-input').setInputFiles(zipFile('pano.zip', await buildPanoramaOnlyZip()));
+    await expect(page.locator('#wt-offer-btn')).toHaveCount(0);
+    const [panoDl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#export-package-btn', { force: true }),
+    ]);
+    const panoOut = await JSZip.loadAsync(fs.readFileSync(await panoDl.path()));
+    await panoDl.delete();
+    expect(Object.keys(panoOut.files).some(n => /\.splat$/i.test(n))).toBe(false);
+    expect(JSON.parse(await panoOut.file('project.json').async('string')).walkthrough).toBeUndefined();
     await expect(page.locator('#toast')).not.toContainText('3DGS');
   });
 

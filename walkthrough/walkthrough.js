@@ -96,9 +96,14 @@ export function setupFromZip(opts) {
     }
     return { opened: false, offered: false, errors, warnings };
   }
+  const rawSection = opts.importData && typeof opts.importData === 'object'
+    ? opts.importData.walkthrough : undefined;
   current = {
     zip: opts.zip,
     spec,
+    // Kept verbatim (deep copy) so a re-exported project ZIP carries the
+    // walkthrough section exactly as it was imported. undefined = auto mode.
+    section: rawSection == null ? undefined : JSON.parse(JSON.stringify(rawSection)),
     onEnter: opts.onEnter || (() => {}),
     onExit: opts.onExit || (() => {}),
     hasPanorama: opts.hasPanorama || (() => false),
@@ -115,10 +120,43 @@ export function setupFromZip(opts) {
   return { opened: false, offered: true, errors, warnings };
 }
 
-/** Drops any offer/overlay from a previous project. */
 /** True while the last imported ZIP offered (or opened) a walkthrough. */
 export function hasData() { return !!current; }
 
+/** The imported walkthrough section (copy), or undefined in auto mode. */
+export function section() {
+  return current && current.section !== undefined
+    ? JSON.parse(JSON.stringify(current.section)) : undefined;
+}
+
+/**
+ * What a project ZIP export needs to carry this walkthrough over.
+ * Each splat file is written back at the entry path it had in the imported
+ * ZIP, so the verbatim walkthrough section resolves to the same files on
+ * re-import (spec.js resolveZipEntry). null when there is nothing to carry.
+ * @returns {Promise<null|{walkthrough: object|undefined,
+ *   files: {path: string, data: Uint8Array}[], missing: string[]}>}
+ */
+export async function exportPackage() {
+  if (!current) return null;
+  const files = [];
+  const missing = [];
+  const seen = new Set();
+  for (const room of current.spec.rooms) {
+    if (seen.has(room.entry)) continue;
+    seen.add(room.entry);
+    const entry = current.zip.file(room.entry);
+    if (!entry) { missing.push(room.entry); continue; }
+    try {
+      files.push({ path: room.entry, data: await entry.async('uint8array') });
+    } catch {
+      missing.push(room.entry);
+    }
+  }
+  return { walkthrough: current.section, files, missing };
+}
+
+/** Drops any offer/overlay from a previous project. */
 export function reset() {
   close();
   if (offerBtn) { offerBtn.remove(); offerBtn = null; }

@@ -3933,6 +3933,10 @@ function init() {
     // fresh empty project, so it's the one clearAllAndShowUpload() call
     // site that always ends clean.
     clearAllAndShowUpload({ markClean: true });
+    // 3DGS walkthrough (v2.24): only this deliberate "new empty project"
+    // drops the 3DGS data, so a later export can't carry the old splats.
+    // Recovery paths (WebGL context restore etc.) keep it on purpose.
+    _walkthroughReset();
   }
   clearAllBtn.addEventListener('click',  _confirmedClearAll);
   backBtn.addEventListener('click',      _confirmedClearAll);
@@ -8537,6 +8541,8 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
   function exportProjectJSON() {
     if (!assertEditorMode('JSON書き出し')) return;
     const data = _buildProjectData();
+    const wtSection = _walkthroughSection();
+    if (wtSection !== undefined) data.walkthrough = wtSection;
     const json = JSON.stringify(data, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url  = URL.createObjectURL(blob);
@@ -8594,6 +8600,16 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
         }
       }
 
+      // 3DGS walkthrough (v2.24): splat files go back at their original entry
+      // paths, stored uncompressed (SOG/SPZ are already compressed), and the
+      // walkthrough section is copied verbatim.
+      const wt = await _walkthroughExportPackage();
+      if (wt) {
+        if (wt.walkthrough !== undefined) data.walkthrough = wt.walkthrough;
+        wt.files.forEach(f => zip.file(f.path, f.data, { compression: 'STORE' }));
+        missing.push(...wt.missing);
+      }
+
       zip.file('project.json', JSON.stringify(data, null, 2));
       zip.file('README.txt',
         'ArchView360 Project Package\n' +
@@ -8601,7 +8617,9 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
         'このZIPには以下が含まれます:\n' +
         '  - project.json      : シーン構成・マーカー・比較セットなどの設定\n' +
         '  - panoramas/         : パノラマ画像\n' +
-        '  - floorplans/        : 平面図画像\n\n' +
+        '  - floorplans/        : 平面図画像\n' +
+        (wt && wt.files.length ? '  - 3DGSデータ          : ウォークスルー用の3DGSファイル（元のZIPと同じ場所）\n' : '') +
+        '\n' +
         '開き方:\n' +
         '  ArchView360 (index.html) を開き、この ZIP ファイルをそのまま\n' +
         '  ドラッグ＆ドロップしてください。画像・平面図・設定がまとめて復元されます。\n\n' +
@@ -8625,9 +8643,11 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
       markProjectClean('ZIPパッケージ書き出し');
 
       if (missing.length) {
-        showToast(`パッケージを書き出しました（一部画像が取得できませんでした: ${missing.join(', ')}）` + _walkthroughExportNote());
+        showToast(`パッケージを書き出しました（一部のファイルが取得できませんでした: ${missing.join(', ')}）`);
       } else {
-        showToast('パッケージ(ZIP)を書き出しました' + _walkthroughExportNote());
+        showToast(wt && wt.files.length
+          ? 'パッケージ(ZIP)を書き出しました（3DGSデータとウォークスルー設定を含みます）'
+          : 'パッケージ(ZIP)を書き出しました');
       }
     } catch (err) {
       showGlobalError(`パッケージの書き出しに失敗しました: ${err.message}`);
@@ -8950,13 +8970,23 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     if (_walkthroughModule) _walkthroughModule.reset();
   }
 
-  // Export does not carry 3DGS files or the walkthrough section yet
-  // (docs/walkthrough-3dgs.md, limitations). Say so whenever the loaded
-  // project has them, so a re-exported ZIP is not mistaken for a full copy.
+  // ZIP export carries the 3DGS files and the walkthrough section over
+  // (_walkthroughExportPackage); a JSON export can only carry the section,
+  // so it says the splat files themselves need the ZIP export.
   function _walkthroughExportNote() {
     return (_walkthroughModule && _walkthroughModule.hasData())
-      ? '。注意: 3DGSデータとウォークスルー設定は含まれません（元のZIPを保管してください）'
+      ? '。3DGSデータ本体はJSONに入らないため、ZIP書き出しを使ってください'
       : '';
+  }
+
+  function _walkthroughSection() {
+    return (_walkthroughModule && _walkthroughModule.hasData())
+      ? _walkthroughModule.section() : undefined;
+  }
+
+  async function _walkthroughExportPackage() {
+    if (!_walkthroughModule || !_walkthroughModule.hasData()) return null;
+    return _walkthroughModule.exportPackage();
   }
 
   async function _walkthroughSetup(zip, importData, entryNames) {
