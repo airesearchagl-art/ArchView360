@@ -8551,7 +8551,7 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     // this app's existing save UX, reaching this point (blob built, download
     // triggered without throwing) is treated as save success — see PR body.
     markProjectClean('JSON書き出し');
-    showToast('プロジェクトをJSONとして書き出しました（画像データは含まれません）');
+    showToast('プロジェクトをJSONとして書き出しました（画像データは含まれません）' + _walkthroughExportNote());
   }
 
   // ============================================================
@@ -8625,9 +8625,9 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
       markProjectClean('ZIPパッケージ書き出し');
 
       if (missing.length) {
-        showToast(`パッケージを書き出しました（一部画像が取得できませんでした: ${missing.join(', ')}）`);
+        showToast(`パッケージを書き出しました（一部画像が取得できませんでした: ${missing.join(', ')}）` + _walkthroughExportNote());
       } else {
-        showToast('パッケージ(ZIP)を書き出しました');
+        showToast('パッケージ(ZIP)を書き出しました' + _walkthroughExportNote());
       }
     } catch (err) {
       showGlobalError(`パッケージの書き出しに失敗しました: ${err.message}`);
@@ -8948,6 +8948,15 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
 
   function _walkthroughReset() {
     if (_walkthroughModule) _walkthroughModule.reset();
+  }
+
+  // Export does not carry 3DGS files or the walkthrough section yet
+  // (docs/walkthrough-3dgs.md, limitations). Say so whenever the loaded
+  // project has them, so a re-exported ZIP is not mistaken for a full copy.
+  function _walkthroughExportNote() {
+    return (_walkthroughModule && _walkthroughModule.hasData())
+      ? '。注意: 3DGSデータとウォークスルー設定は含まれません（元のZIPを保管してください）'
+      : '';
   }
 
   async function _walkthroughSetup(zip, importData, entryNames) {

@@ -230,6 +230,30 @@ test.describe('3DGS walkthrough', () => {
     await expect(page.locator('#wt-offer-btn')).toHaveCount(0);
   });
 
+  test('exporting a project that came with 3DGS data warns that the 3DGS data is not included', async ({ page }) => {
+    await gotoApp(page);
+    await enterEditor(page);
+    await page.locator('#zip-import-input').setInputFiles(zipFile('mixed.zip', await buildMixedZip()));
+    await expect(page.locator('#wt-offer-btn')).toBeVisible({ timeout: 20000 });
+
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#export-json-btn', { force: true }),
+    ]);
+    expect(download.suggestedFilename()).toBe('archview360-project.json');
+    await expect(page.locator('#toast')).toContainText('3DGSデータとウォークスルー設定は含まれません');
+
+    // A panorama-only project gets the plain message.
+    await page.locator('#zip-import-input').setInputFiles(zipFile('pano.zip', await buildPanoramaOnlyZip()));
+    await expect(page.locator('#wt-offer-btn')).toHaveCount(0);
+    await Promise.all([
+      page.waitForEvent('download'),
+      page.click('#export-json-btn', { force: true }),
+    ]);
+    await expect(page.locator('#toast')).toContainText('プロジェクトをJSONとして書き出しました');
+    await expect(page.locator('#toast')).not.toContainText('3DGS');
+  });
+
   test('cancelled merge of a panorama + 3DGS ZIP does not offer the walkthrough', async ({ page }) => {
     await gotoApp(page);
     await enterEditor(page);

@@ -99,6 +99,48 @@
       <strong>読み込み・書き出しはEditorモードで行います（v2.21〜）：</strong> まだ何も読み込んでいない状態であれば、Viewerモードのままでも設定JSON・プロジェクトZIPを開けます。すでに何か読み込んでいる状態へ別のJSON・ZIPを読み込む（置き換える）場合や、書き出しを行う場合はEditorモードへの切り替えが必要です。また、保存していない変更がある状態で別のプロジェクトを読み込もうとすると、「このまま続行すると、保存していない変更が失われます」という確認が表示されます（詳しくは「<a href="/docs/getting-started.html">はじめに</a>」の「未保存変更について」を参照）。
     </div>
 
+    <h2>3DGSウォークスルー（ZIPに3DGSデータを入れる場合）</h2>
+    <p>プロジェクトZIPに3DGS（3D Gaussian Splatting）のファイル（<code>.sog</code>・<code>.spz</code>・<code>.ply</code>・<code>.splat</code>・<code>.ksplat</code>・<code>.rad</code>）を入れると、1つのモデルの中を歩ける「3DGSウォークスルー」で開けます。パノラマ画像と一緒に入れた場合は、通常どおりパノラマで開き、画面左下の「🚶 3DGSウォークスルー」ボタンで切り替えます。3DGSファイルだけのZIPはそのままウォークスルーで開きます。</p>
+
+    <h3>ZIP構成例（3DGSあり）</h3>
+    <pre><code>ArchView360_Project_3DGS.zip
+├─ project.json
+├─ panoramas/
+│   └─ scene01.jpg
+└─ splats/
+    ├─ hallway.sog
+    └─ room-a.sog</code></pre>
+
+    <h3>project.json の <code>walkthrough</code> 項目（省略可）</h3>
+    <p><code>walkthrough</code> を書かない場合でも、ZIP内の3DGSファイルを1ファイル1部屋として自動で読み込みます。開始位置や単位を指定したいときだけ書きます。既存の項目（シーン・マーカー・比較セットなど）は変わりません。</p>
+    <pre><code>"walkthrough": {
+  "version": 1,
+  "units": "mm",
+  "axes": "sketchup-z-up",
+  "eyeHeight": 1500,
+  "start": { "splatId": "hallway", "position": [0, 0, 0], "yawDeg": 0 },
+  "splats": [
+    { "id": "hallway", "name": "廊下", "file": "splats/hallway.sog" },
+    { "id": "room-a",  "name": "会議室A", "file": "splats/room-a.sog",
+      "start": { "position": [4000, 2500, 0], "yawDeg": 90 } }
+  ]
+}</code></pre>
+    <table class="m-table">
+      <thead><tr><th>項目</th><th>内容</th></tr></thead>
+      <tbody>
+        <tr><td><code>units</code></td><td>位置・目の高さの単位。<code>mm</code>（既定）・<code>cm</code>・<code>m</code></td></tr>
+        <tr><td><code>axes</code></td><td>位置の座標系。<code>sketchup-z-up</code>（SketchUpと同じZ上向き）または <code>y-up</code></td></tr>
+        <tr><td><code>eyeHeight</code></td><td>目の高さ（既定 1.5 m）</td></tr>
+        <tr><td><code>start</code></td><td>最初に開く部屋と、その開始位置・向き</td></tr>
+        <tr><td><code>splats[]</code></td><td>部屋ごとの3DGSファイル。<code>file</code> は必須で、ZIP内のパスまたはファイル名</td></tr>
+      </tbody>
+    </table>
+    <p>全項目の説明（向きの補正 <code>splatFrame</code>・縮尺 <code>scale</code>・VRの解像度 <code>xrFramebufferScale</code> など）は、リポジトリの <code>docs/walkthrough-3dgs.md</code> にあります。</p>
+
+    <div class="m-callout">
+      <strong>注意（書き出し）：</strong> 現在の「📦 パッケージ書き出し」と「JSON書き出し」には、3DGSファイルと <code>walkthrough</code> 項目が含まれません。3DGSデータ入りのプロジェクトを書き出すと、その旨がトースト通知で表示されます。3DGS入りの元のZIPは別に保管してください。
+    </div>
+
     <h2>他のPC・ブラウザへの引っ越し</h2>
     <p>JSON＋画像一式があれば、別のPCやブラウザでも同じプロジェクトを完全に再現できます。比較セット（ローカル保存）はブラウザ内にのみ保存されるため、引っ越し先では別途保存し直してください。</p>
 

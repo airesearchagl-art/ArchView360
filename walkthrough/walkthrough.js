@@ -116,6 +116,9 @@ export function setupFromZip(opts) {
 }
 
 /** Drops any offer/overlay from a previous project. */
+/** True while the last imported ZIP offered (or opened) a walkthrough. */
+export function hasData() { return !!current; }
+
 export function reset() {
   close();
   if (offerBtn) { offerBtn.remove(); offerBtn = null; }
