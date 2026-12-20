@@ -11,7 +11,7 @@
 | Task ID | `gltf-baked-walkthrough-b2` |
 | Base | `main` at `8b7a0f84980f07928e5a0afbef4b2967cf9f4c13` |
 | Code under review | The PR head named in the PR body |
-| Risk Tier | **Tier 1** — a new standalone page plus unmodified vendored three.js add-ons (incl. the Basis WASM transcoder, which runs in a Worker). No change to the panorama viewer, `script.js`, `index.html`, `viewer.html` or `project.json`. |
+| Risk Tier | **Tier 2** (set by the independent review of 601cd0c; the author's first call was Tier 1). Merging deploys to production; the page is a new input surface for the user's own files with a privacy boundary (read on the device, sent nowhere); `?src=` is a URL-driven fetch path; third-party WASM and a Worker go to production. Security, privacy and production → Tier 2 under DevVault_Review_Depth_Tiering "Tier判定の境界". No change to the panorama viewer, `script.js`, `index.html`, `viewer.html` or `project.json`. |
 | data_model_impact | **NONE** — no project data format is read or written. A start position is kept in the browser's `localStorage` under `gw-start:<file name>:<size>`. |
 
 ## Question (neutral)
@@ -34,7 +34,7 @@ Does the diff meet the Contract below, judged from the Artifact and its evidence
 
 ### Review points
 1. Isolation: the page loads only three r169 from `vendor/` via an import map; nothing in the main app loads `vendor/three-addons/`.
-2. `?src=` guard: only same-origin relative paths (no scheme, no `//`, no `..`).
+2. `?src=` guard: the URL as the browser resolves it (`new URL(src, location.href)`) must have the page's origin and an http(s) scheme; that URL is what is fetched (Follow-up 2). URIs inside a glb other than `data:` / `blob:` are not fetched.
 3. Unlit conversion (`toUnlit`): baked image taken from `map` or `emissiveMap`; transparency, side, alphaTest kept; one converted material per source material; PBR materials disposed.
 4. Floor logic: `buildFloorIndex` / `settleFloor` / `walk` / `autoStart` — transparent meshes excluded from floors; step limit 0.30 m up and down; behaviour when no floor is found (height kept, nothing blocks or drops).
 5. WebXR: session start/end restores the desktop camera; stick direction = rig turn + headset yaw (`viewYaw`); snap turn around the eye; teleport lands the eye (not the rig origin) on the aimed point; B/Y resets; eye height 1.5 m above the floor through the `lift` group.
@@ -53,7 +53,7 @@ Does the diff meet the Contract below, judged from the Artifact and its evidence
 
 ## Material Facts
 
-- **Quest 3 Human Gate not done.** The real baked model (bake_v4, 69,207 triangles, 4 × 4096² textures; PNG / UASTC / ETC1S variants) stays on the owner's PC and is not in the repository.
+- **Quest 3 Human Gate: done by the owner (S.K.) for the Follow-up 1 behaviour** (see Follow-up 2). Before that it had not been done. The real baked model (bake_v4, 69,207 triangles, 4 × 4096² textures; PNG / UASTC / ETC1S variants) stays on the owner's PC and is not in the repository.
 - No wall collision. Floor following uses a 2D grid of the model's horizontal triangles (built once per model), not mesh raycasts; teleport aim still raycasts the meshes at 10 Hz.
 - Draco is not supported (not used by the bake pipeline).
 - The page is linked from README and the doc only; there is no button in the main app yet.
@@ -85,3 +85,26 @@ Evidence (this follow-up):
 - Local Playwright run on Windows (Chromium 1228) — see the PR body for the counts on the reviewed head.
 - Owner's PC only (real files, not in the repository): the three per-floor glbs opened together; auto start on each floor's own level (1F y = -0.085, 2F 4.498, 3F 8.700), eye 1.5 m above it; floor index 120–142 k triangles in 43–60 ms; 6 m walks with the floor found throughout; JS heap after GC 813 / 565 / 565 / 814 MB for 1F → 2F → 3F → 1F (the previous floor is freed).
 - Not verified: anything on Quest 3 itself (panel placement on the hand, readability, multi-select in the Quest file picker, timings).
+
+## Follow-up 2 — independent review of 601cd0c (2026-12-21)
+
+The review ([independent-review-601cd0c.md](independent-review-601cd0c.md), fresh-context, adversarial) found one blocking issue; the request ([fix-request-001.md](fix-request-001.md)) also asked for six recommended changes. Both files are copied here from the branch `handoff/pr67-independent-review-601cd0c`. Risk Tier is now **Tier 2** (Target table).
+
+| Finding | Action |
+|---|---|
+| **F1 (must)** `?src=` guard bypassed by `/\host`, `\\host`, a leading space or tab, `/\t/host` | **Fixed.** `loadFromQuery` resolves `new URL(src, location.href)` and refuses it unless its origin is the page's origin and its scheme is http(s); the fetch uses that URL. Tests: the five bypass forms each show the refusal and no request reaches `evil.test`; a same-site form (`/tests/fixtures/./tiny-room.glb`) still loads. |
+| F2 URIs inside a glb were fetched | **Fixed.** `GLTFLoader` and `KTX2Loader` share a `LoadingManager` whose URL modifier passes `data:`, `blob:` and the page's own transcoder folder only; anything else becomes an empty `data:` URL (nothing is requested). The count is shown after loading (「glb の中の外部参照 N 件は読み込んでいません」) and kept in `__gw.blockedUris`. Test: a glb whose image points to `https://example.com/…` loads, 1 blocked, no request to example.com. |
+| F3 `unlitCache` kept the previous floor | **Fixed.** `disposeModel()` clears it, so the previous floor's materials and textures can be freed while the next floor is parsed and after a failed load. Test: after a failed load nothing is cached (`__gw.unlitCached()` 0). |
+| F4 broken `#start=` stopped the file from opening | **Fixed.** Decoding is in a try; 3 or 4 parts, none empty, all finite and within ±100 km; otherwise ignored and the automatic start is used. Test: six broken hashes (`%E0%A4%A`, `,,`, two parts, `1e308`, five parts, letters). |
+| CI did not cover opening floors one at a time (the Quest path) | **Added** a test: 1F, then 2F as a separate pick → floors [1F, 2F], 2F shown at y 3 with the eye at 4.5 m; back to 1F; 2F picked again replaces it (still two floors). |
+| Licence texts for ktx-parse, zstddec (MIT) and the Basis transcoder (Apache-2.0) | **Added** `vendor/three-addons/THIRD-PARTY-NOTICES.md`: full MIT texts for ktx-parse and meshoptimizer (copied from their npm packages on the owner's PC: ktx-parse 1.1.0, meshoptimizer 1.2.0, same authors and licences as the copies in three@0.169.0); zstddec and Basis Universal: upstream locations (the full texts were not available offline). No vendored file changed. |
+| PR body and docs out of date | **Updated.** Quest 3 gate (below); the Quest procedure is now "pick the floor files one at a time" (`docs/walkthrough-gltf.md`, the page's drop text), with multi-select as the PC option. |
+| F5 10 Hz mesh raycast in VR, F6 saved-start y/z/yaw checks, F7 details, `window.__gw.sim` and other test hooks in production, wall collision, Draco | **Deferred** (not in this follow-up). |
+
+Quest 3 Human Gate (owner, S.K., on Quest 3 with the full-building bake, one ETC1S glb per floor): after right-stick turns the left stick walks where the eye looks; eye 1.5 m above the floor; stairs OK; walking into a bench keeps the height (acceptable for now). The Quest file picker cannot select several files; adding the floor files one at a time switches floors as intended.
+
+Evidence (this follow-up):
+- Local Playwright on Windows (Chromium 1228): `tests/e2e/walkthrough-gltf.spec.js` 21 passed (11 before, 10 new).
+- Mutation checks: with the 601cd0c `app.js`, the five F1 tests, the F2 test and the F4 test fail; with the new `app.js` minus the `unlitCache.clear()` in `disposeModel()`, the F3 test fails (1 cached instead of 0).
+- `node --check` on `app.js` (as a module), the spec and the fixture script. `make-gltf-fixtures.js` still writes a byte-identical `tiny-room.glb` (SHA-256 061ea43c…); the new `externalUriGlb()` is built in memory only.
+- Not changed: `index.html`, `script.js`, `viewer.html`, `style.css`, `vercel.json`, `vendor/three.module.min.js` and the other existing vendor files, the vendored add-ons themselves, PR #66.

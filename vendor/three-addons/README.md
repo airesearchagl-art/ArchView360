@@ -17,6 +17,9 @@ glTF walkthrough page (`walkthrough-gltf.html`). The panorama viewer does not lo
 | libs/basis/basis_transcoder.wasm | examples/jsm/libs/basis/basis_transcoder.wasm | Apache-2.0 (Basis Universal, Binomial) | 6cf17dc889352c42e9acf8897107978d127005fe3386c36a0e3845e27967630a |
 | LICENSE-three.txt | LICENSE | — | 4c40a1ef62450b857c3b2aaf294936304cd552d965fbcd9d32d4c5bcf4ba4454 |
 
+Licences of the code bundled in the add-ons (ktx-parse, zstddec, meshoptimizer,
+Basis Universal): [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 The modules import `three` by its bare name; `walkthrough-gltf.html` maps it to
 `./vendor/three.module.min.js` with an import map. No file was edited.
 

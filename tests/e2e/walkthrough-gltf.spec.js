@@ -8,7 +8,7 @@
 // controller inputs to the same per-frame VR code as a real session.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
-const { twoStoreyGlb } = require('../fixtures/make-gltf-fixtures.js');
+const { twoStoreyGlb, externalUriGlb } = require('../fixtures/make-gltf-fixtures.js');
 
 const FIXTURE = path.join(__dirname, '..', 'fixtures', 'tiny-room.glb');
 
@@ -91,6 +91,63 @@ test('src outside this site is refused without fetching', async ({ page }) => {
   expect(requests.some((u) => new URL(u).hostname === 'example.com')).toBe(false);
 });
 
+// Each of these passes a text check (no scheme, no leading '//', no '..') but
+// the browser resolves it to https://evil.test/a.glb.
+for (const src of ['/\\evil.test/a.glb', '\\\\evil.test/a.glb', '\t//evil.test/a.glb', '/\t/evil.test/a.glb', ' //evil.test/a.glb']) {
+  test(`src that resolves to another site is refused without fetching: ${JSON.stringify(src)}`, async ({ page }) => {
+    const requests = [];
+    page.on('request', (r) => requests.push(r.url()));
+    await page.goto(`/walkthrough-gltf.html?src=${encodeURIComponent(src)}`);
+    await page.waitForFunction(() => window.__gw && window.__gw.ready);
+    await expect(page.locator('#gw-msg')).toContainText('相対パス');
+    await page.waitForTimeout(300);
+    expect(requests.filter((u) => new URL(u).hostname === 'evil.test')).toEqual([]);
+  });
+}
+
+test('src given as another same-site form still loads', async ({ page }) => {
+  const errors = await open(page, `?src=${encodeURIComponent('/tests/fixtures/./tiny-room.glb')}`);
+  const s = await waitLoaded(page);
+  expect(s.error).toBeNull();
+  expect(s.fileName).toBe('tiny-room.glb');
+  expect(errors).toEqual([]);
+});
+
+test('a uri inside the glb that points elsewhere is not fetched', async ({ page }) => {
+  const requests = [];
+  page.on('request', (r) => requests.push(r.url()));
+  await open(page);
+  await page.setInputFiles('#gw-input', { name: 'external-uri.glb', mimeType: 'model/gltf-binary', buffer: externalUriGlb() });
+  const s = await waitLoaded(page);
+  expect(s.error).toBeNull();
+  expect(s.blockedUris).toBe(1);
+  await expect(page.locator('#gw-msg')).toContainText('外部参照 1 件');
+  expect(requests.filter((u) => new URL(u).hostname === 'example.com')).toEqual([]);
+});
+
+test('a broken #start= is ignored and the file still opens at its automatic start', async ({ page }) => {
+  for (const hash of ['#start=%E0%A4%A', '#start=,,', '#start=1,2', '#start=1e308,0,0', '#start=1,2,3,4,5', '#start=a,b,c']) {
+    await page.goto('about:blank'); // a new document each time (a hash-only change would not reload)
+    const errors = await open(page, hash);
+    await page.setInputFiles('#gw-input', [storey('1F')]);
+    const s = await waitLoaded(page);
+    expect(s.error, hash).toBeNull();
+    expect(s.start.auto, hash).toBe('floor');
+    expect(errors, hash).toEqual([]);
+  }
+});
+
+test('a failed load does not keep the previous floor\'s materials', async ({ page }) => {
+  await open(page);
+  await page.setInputFiles('#gw-input', [storey('1F')]);
+  await waitLoaded(page);
+  expect(await page.evaluate(() => window.__gw.unlitCached())).toBeGreaterThan(0);
+  await page.setInputFiles('#gw-input', { name: 'broken.glb', mimeType: 'model/gltf-binary', buffer: Buffer.from('not a glb') });
+  await page.waitForFunction(() => window.__gw.error && !window.__gw.loading);
+  await expect(page.locator('#gw-msg')).toContainText('読み込めませんでした');
+  expect(await page.evaluate(() => window.__gw.unlitCached())).toBe(0);
+});
+
 // ---------------------------------------------------------------- floors, stairs, eye height, VR controls
 // One building in two files (tests/fixtures/make-gltf-fixtures.js, built in
 // memory): 1F floor at y = 0 with a stair of 0.2 m risers up to a landing at
@@ -129,6 +186,34 @@ test('several floor files: the floor buttons switch floors, eye 1.5 m above each
   await buttons.nth(0).click();
   s = await waitFloor(page, '1F');
   expect(near(s.pose.y, 0)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('floor files opened one at a time (as on Quest 3) add floors and switch to the new one', async ({ page }) => {
+  const errors = await open(page);
+  await page.setInputFiles('#gw-input', [storey('1F')]);
+  let s = await waitFloor(page, '1F');
+  expect(s.floors.map((f) => f.label)).toEqual(['1F']);
+  await expect(page.locator('#gw-floors')).toBeHidden();
+  expect(near(s.pose.y, 0)).toBe(true);
+
+  await page.setInputFiles('#gw-input', [storey('2F')]); // one more file: added, and shown
+  s = await waitFloor(page, '2F');
+  expect(s.floors.map((f) => f.label)).toEqual(['1F', '2F']);
+  expect(near(s.pose.y, 3)).toBe(true);
+  expect(near(s.eyeWorld[1], 4.5)).toBe(true);
+  const buttons = page.locator('#gw-floors button');
+  await expect(buttons).toHaveText(['1F', '2F']);
+  await expect(buttons.nth(1)).toHaveAttribute('aria-pressed', 'true');
+
+  await buttons.nth(0).click(); // the floor opened first is still there
+  s = await waitFloor(page, '1F');
+  expect(near(s.pose.y, 0)).toBe(true);
+
+  await page.setInputFiles('#gw-input', [storey('2F')]); // the same floor again: replaced, not doubled
+  s = await waitFloor(page, '2F');
+  expect(s.floors.map((f) => f.label)).toEqual(['1F', '2F']);
+  expect(near(s.pose.y, 3)).toBe(true);
   expect(errors).toEqual([]);
 });
 

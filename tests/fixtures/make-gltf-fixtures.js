@@ -30,8 +30,9 @@ const TINY_ROOM_MATERIALS = [
   { name: 'Glass', alphaMode: 'BLEND', pbrMetallicRoughness: { baseColorFactor: [0.1, 0.2, 0.3, 0.7], metallicFactor: 0, roughnessFactor: 0.1 } },
 ];
 
-// parts: quads as above; png: Buffer for texture 0, or null for no texture.
-function buildGlb(parts, materials, png) {
+// parts: quads as above; png: Buffer for texture 0, or null for no texture;
+// edit: optional function that changes the glTF JSON before it is written.
+function buildGlb(parts, materials, png, edit = null) {
   const bufs = []; let offset = 0;
   const bufferViews = []; const accessors = []; const meshes = []; const nodes = [];
   function push(buf, target) {
@@ -71,6 +72,7 @@ function buildGlb(parts, materials, png) {
     } : {}),
     materials,
   };
+  if (edit) edit(json);
 
   let jsonBuf = Buffer.from(JSON.stringify(json));
   jsonBuf = Buffer.concat([jsonBuf, Buffer.alloc((4 - (jsonBuf.length % 4)) % 4, 0x20)]);
@@ -107,7 +109,18 @@ function twoStoreyGlb(level) {
   return buildGlb(parts, [TINY_ROOM_MATERIALS[1]], null);
 }
 
-module.exports = { buildGlb, twoStoreyGlb };
+// A 4 m x 4 m floor whose texture points outside the file (images[0].uri is an
+// https URL), for the test that the page does not fetch what a glb refers to.
+function externalUriGlb() {
+  const parts = [{ name: 'Floor', mat: 0, normal: [0, 1, 0], v: quad([-2, 0, 2], [2, 0, 2], [2, 0, -2], [-2, 0, -2]) }];
+  const mat = { name: 'Remote', pbrMetallicRoughness: { baseColorTexture: { index: 0 }, metallicFactor: 0 } };
+  return buildGlb(parts, [mat], null, (json) => {
+    json.images = [{ uri: 'https://example.com/external-texture.png' }];
+    json.textures = [{ source: 0 }];
+  });
+}
+
+module.exports = { buildGlb, twoStoreyGlb, externalUriGlb };
 
 if (require.main === module) {
   const png = fs.readFileSync(path.join(__dirname, 'fixture-a.png'));

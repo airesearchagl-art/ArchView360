@@ -95,9 +95,20 @@ marker.renderOrder = 999;
 scene.add(marker);
 
 // ---------------------------------------------------------------- loaders
-const ktx2 = new KTX2Loader().setTranscoderPath(new URL('../vendor/three-addons/libs/basis/', import.meta.url).href);
+// A glb is read from memory, so it never needs the network: any uri inside it
+// other than data: / blob: (e.g. an image at https://...) is not fetched. Only
+// the KTX2 transcoder, which ships with this page, may be loaded by URL.
+const TRANSCODER = new URL('../vendor/three-addons/libs/basis/', import.meta.url).href;
+const blockedUris = [];
+const loadManager = new THREE.LoadingManager();
+loadManager.setURLModifier((url) => {
+  if (/^(data|blob):/i.test(url) || url.startsWith(TRANSCODER)) return url;
+  blockedUris.push(url);
+  return 'data:,'; // an empty resource: that part fails to load, nothing is requested
+});
+const ktx2 = new KTX2Loader(loadManager).setTranscoderPath(TRANSCODER);
 ktx2.detectSupport(renderer);
-const gltfLoader = new GLTFLoader();
+const gltfLoader = new GLTFLoader(loadManager);
 gltfLoader.setKTX2Loader(ktx2);
 gltfLoader.setMeshoptDecoder(MeshoptDecoder);
 
@@ -130,11 +141,15 @@ function disposeModel() {
   model = null;
   floorMeshes = [];
   floorIndex = null;
+  // The cache holds the floor's materials and textures: drop it now, so they can
+  // be freed while the next floor is parsed (and after a failed load).
+  unlitCache.clear();
 }
 
 // Lighting is baked, so show each material unlit. The baked image may sit in
 // baseColorTexture or emissiveTexture depending on how the bake was exported.
 const unlitCache = new Map();
+debug.unlitCached = () => unlitCache.size;
 function toUnlit(src) {
   if (src.isMeshBasicMaterial) return src;
   if (unlitCache.has(src)) return unlitCache.get(src);
@@ -331,12 +346,18 @@ function autoStart(root) {
 }
 
 // #start=x,y,z[,yawDeg] in glTF metres (y up), e.g. from a known camera position.
+// A broken value (bad percent-encoding, empty or non-numeric parts, far out of
+// range) is ignored, so the file still opens at its automatic start.
+const START_LIMIT = 1e5; // metres
 function startFromHash() {
   const m = /(?:^#|&)start=([^&]+)/.exec(location.hash);
   if (!m) return null;
-  const v = decodeURIComponent(m[1]).split(',').map(Number);
-  if (v.length < 3 || v.slice(0, 3).some((n) => !Number.isFinite(n))) return null;
-  return { x: v[0], y: v[1], z: v[2], yaw: THREE.MathUtils.degToRad(Number.isFinite(v[3]) ? v[3] : 0), auto: 'url' };
+  let parts;
+  try { parts = decodeURIComponent(m[1]).split(','); } catch { return null; }
+  if (parts.length < 3 || parts.length > 4 || parts.some((s) => s.trim() === '')) return null;
+  const v = parts.map(Number);
+  if (v.some((n) => !Number.isFinite(n) || Math.abs(n) > START_LIMIT)) return null;
+  return { x: v[0], y: v[1], z: v[2], yaw: THREE.MathUtils.degToRad(v.length > 3 ? v[3] : 0), auto: 'url' };
 }
 
 // ---------------------------------------------------------------- pose helpers
@@ -502,10 +523,13 @@ async function loadArrayBuffer(buf, name, size, useHash) {
   const what = floors.length > 1 && switching ? `${switching.label}（${name}）` : name;
   showMessage(`読み込み中: ${what}`, false, 0);
   debug.loaded = false; debug.error = null; debug.unlitConverted = 0;
+  blockedUris.length = 0; debug.blockedUris = 0;
   // Free the floor shown so far before parsing the next one (memory on Quest 3).
   disposeModel();
+  const blockedNote = () => (blockedUris.length ? `（glb の中の外部参照 ${blockedUris.length} 件は読み込んでいません）` : '');
   try {
     const gltf = await new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+    debug.blockedUris = blockedUris.length;
     model = gltf.scene;
     scene.add(model);
     model.updateMatrixWorld(true);
@@ -521,14 +545,16 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     applyPose(startPose);
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;
-    showMessage(`読み込みました: ${what}`);
+    if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
+    else showMessage(`読み込みました: ${what}`);
     return true;
   } catch (err) {
     disposeModel();
+    debug.blockedUris = blockedUris.length;
     debug.error = String(err && err.message || err);
     ui.drop.classList.remove('gw-hidden');
     ui.reset.disabled = true; ui.saveStart.disabled = true;
-    showMessage(`読み込めませんでした: ${debug.error}`, true, 0);
+    showMessage(`読み込めませんでした: ${debug.error}${blockedNote()}`, true, 0);
     return false;
   }
 }
@@ -541,18 +567,23 @@ window.addEventListener('drop', (e) => {
   setFiles(e.dataTransfer?.files);
 });
 
-// ?src=relative/path.glb — same-origin relative paths only (used by tests).
+// ?src=relative/path.glb — files on this site only (used by tests). The check is
+// made on the URL as the browser resolves it, not on the text: '/\host', '\\host',
+// a leading space or tab and the like all resolve to another site.
 (function loadFromQuery() {
   const src = new URLSearchParams(location.search).get('src');
   if (!src) return;
-  if (/^[a-z][a-z0-9+.-]*:/i.test(src) || src.startsWith('//') || src.includes('..')) {
+  let url = null;
+  try { url = new URL(src, location.href); } catch { url = null; }
+  if (!url || url.origin !== location.origin || !/^https?:$/.test(url.protocol)) {
     showMessage('src には同じサイト内の相対パスだけを指定できます。', true, 0);
     return;
   }
-  fetch(new URL(src, location.href)).then((r) => {
+  fetch(url).then((r) => {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.arrayBuffer().then((b) => {
-      const name = src.split('/').pop();
+      let name = url.pathname.split('/').pop();
+      try { name = decodeURIComponent(name); } catch { /* keep it encoded */ }
       setFloorFiles([{ ...floorInfo(name), name, size: b.byteLength, buffer: b }]);
     });
   }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
