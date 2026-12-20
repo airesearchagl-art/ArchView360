@@ -3,9 +3,12 @@
 // Fixtures are tiny self-made rooms (tests/fixtures/make-gltf-fixtures.js),
 // in three forms: plain glb, meshopt-compressed, and KTX2 + meshopt. No real
 // project data. WebXR itself can't run headless, so these cover loading,
-// unlit conversion, the auto start position and desktop walking.
+// unlit conversion, the auto start position and desktop walking; the VR
+// controls run through window.__gw.sim, which feeds simulated head poses and
+// controller inputs to the same per-frame VR code as a real session.
 const { test, expect } = require('@playwright/test');
 const path = require('path');
+const { twoStoreyGlb } = require('../fixtures/make-gltf-fixtures.js');
 
 const FIXTURE = path.join(__dirname, '..', 'fixtures', 'tiny-room.glb');
 
@@ -86,4 +89,163 @@ test('src outside this site is refused without fetching', async ({ page }) => {
   await expect(page.locator('#gw-msg')).toContainText('相対パス');
   // The page's own URL carries example.com in its query, so check request hosts.
   expect(requests.some((u) => new URL(u).hostname === 'example.com')).toBe(false);
+});
+
+// ---------------------------------------------------------------- floors, stairs, eye height, VR controls
+// One building in two files (tests/fixtures/make-gltf-fixtures.js, built in
+// memory): 1F floor at y = 0 with a stair of 0.2 m risers up to a landing at
+// y = 3 and a 0.5 m bench; 2F floor at y = 3.
+const storey = (level) => ({ name: `two-storey-${level}.glb`, mimeType: 'model/gltf-binary', buffer: twoStoreyGlb(level) });
+const near = (a, b, tol = 0.02) => Math.abs(a - b) <= tol;
+
+async function waitFloor(page, label) {
+  await page.waitForFunction((l) => window.__gw.currentFloor === l && window.__gw.loaded && !window.__gw.loading,
+    label, { timeout: 20000 });
+  return page.evaluate(() => ({ ...window.__gw, pose: window.__gw.pose(), eye: window.__gw.eyeHeight(), eyeWorld: window.__gw.eyeWorld() }));
+}
+
+test('several floor files: the floor buttons switch floors, eye 1.5 m above each floor', async ({ page }) => {
+  const errors = await open(page);
+  await page.setInputFiles('#gw-input', [storey('2F'), storey('1F')]);
+  let s = await waitFloor(page, '1F');
+  expect(s.floors.map((f) => f.label)).toEqual(['1F', '2F']);
+  expect(s.start.auto).toBe('floor');
+  expect(near(s.pose.y, 0)).toBe(true);
+  expect(near(s.eye, 1.5, 1e-9)).toBe(true);
+  expect(near(s.eyeWorld[1], 1.5)).toBe(true);
+  const buttons = page.locator('#gw-floors button');
+  await expect(buttons).toHaveText(['1F', '2F']);
+  await expect(buttons.nth(0)).toHaveAttribute('aria-pressed', 'true');
+
+  await buttons.nth(1).click();
+  s = await waitFloor(page, '2F');
+  expect(s.fileName).toBe('two-storey-2F.glb');
+  expect(s.start.auto).toBe('floor');
+  expect(near(s.pose.y, 3)).toBe(true);
+  expect(near(s.eyeWorld[1], 4.5)).toBe(true);
+  await expect(buttons.nth(1)).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#gw-stats')).toContainText('2F ／ two-storey-2F.glb');
+
+  await buttons.nth(0).click();
+  s = await waitFloor(page, '1F');
+  expect(near(s.pose.y, 0)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('walking follows a stair of 0.2 m risers up and down', async ({ page }) => {
+  const errors = await open(page, '#start=-2.5,0,2.5,-90'); // at the foot of the stair, facing +x
+  await page.setInputFiles('#gw-input', [storey('1F')]);
+  const s = await waitLoaded(page);
+  expect(s.start.auto).toBe('url');
+  await page.locator('#gw-canvas').click({ position: { x: 5, y: 300 } });
+  await page.keyboard.down('ShiftLeft');
+  await page.keyboard.down('KeyW');
+  await page.waitForFunction(() => window.__gw.pose().x > 2.5, null, { timeout: 10000 });
+  await page.keyboard.up('KeyW');
+  let p = await page.evaluate(() => window.__gw.pose());
+  expect(near(p.y, 3)).toBe(true); // on the landing
+  await page.keyboard.down('KeyS');
+  await page.waitForFunction(() => window.__gw.pose().x < -2.3, null, { timeout: 10000 });
+  await page.keyboard.up('KeyS');
+  await page.keyboard.up('ShiftLeft');
+  p = await page.evaluate(() => window.__gw.pose());
+  expect(near(p.y, 0)).toBe(true); // back on the floor
+  expect(await page.evaluate(() => window.__gw.floorStatus)).toBe('ok');
+  expect(errors).toEqual([]);
+});
+
+test('a 0.5 m bench is not climbed, and past the floor edge the height is kept', async ({ page }) => {
+  const errors = await open(page, '#start=0,0,-1.5,-90'); // facing +x, the bench is at x 2..3
+  await page.setInputFiles('#gw-input', [storey('1F')]);
+  await waitLoaded(page);
+  await page.locator('#gw-canvas').click({ position: { x: 5, y: 300 } });
+  await page.keyboard.down('KeyW');
+  await page.waitForFunction(() => window.__gw.pose().x > 2.5, null, { timeout: 10000 });
+  let p = await page.evaluate(() => window.__gw.pose());
+  expect(near(p.y, 0)).toBe(true); // over the bench, still on the floor
+  await page.waitForFunction(() => window.__gw.pose().x > 4.4, null, { timeout: 10000 }); // the floor ends at x = 4
+  await page.keyboard.up('KeyW');
+  p = await page.evaluate(() => window.__gw.pose());
+  expect(near(p.y, 0)).toBe(true);
+  await page.waitForFunction(() => window.__gw.floorStatus === 'none');
+  await expect(page.locator('#gw-stats')).toContainText('床なし');
+  expect(errors).toEqual([]);
+});
+
+test('VR (simulated): after snap turns the left stick walks where the eye looks', async ({ page }) => {
+  const errors = await open(page);
+  await page.setInputFiles('#gw-input', [storey('1F')]);
+  await waitLoaded(page);
+  const r = await page.evaluate(() => {
+    const sim = window.__gw.sim; const dt = 1 / 72;
+    const head = { position: [0, 1.7, 0], quaternion: [0, 0, 0, 1] };
+    sim.begin();
+    for (let i = 0; i < 12; i++) sim.step(dt, { head });
+    const before = window.__gw.pose();
+    // Six snap turns to the right: 6 x 30° = 180°.
+    for (let i = 0; i < 6; i++) {
+      sim.step(dt, { head, right: { axes: [1, 0] } });
+      sim.step(dt, { head, right: { axes: [0, 0] } });
+    }
+    const turned = window.__gw.pose();
+    const walk = (h) => {
+      const a = window.__gw.pose();
+      for (let i = 0; i < 36; i++) sim.step(dt, { head: h, left: { axes: [0, -1] } }); // stick forward, 0.5 s
+      const b = window.__gw.pose();
+      return [b.x - a.x, b.z - a.z];
+    };
+    const ahead = walk(head);
+    const s = Math.SQRT1_2;
+    const lookLeft = walk({ position: [0, 1.7, 0], quaternion: [0, s, 0, s] }); // head turned 90° left
+    const eye = window.__gw.eyeHeight();
+    sim.end();
+    return { before, turned, ahead, lookLeft, eye };
+  });
+  expect(near(Math.abs(r.before.yaw), 0, 1e-9)).toBe(true);
+  expect(near(Math.abs(r.turned.yaw), Math.PI, 1e-9)).toBe(true);
+  // The turns pivot on the eye: it does not slide.
+  expect(near(r.turned.x, r.before.x, 1e-9) && near(r.turned.z, r.before.z, 1e-9)).toBe(true);
+  // Facing +z after the half turn: forward is +z, not back towards -z.
+  expect(r.ahead[1]).toBeGreaterThan(0.65);
+  expect(Math.abs(r.ahead[0])).toBeLessThan(0.01);
+  // Head turned left from there (yaw -90°): forward is +x.
+  expect(r.lookLeft[0]).toBeGreaterThan(0.65);
+  expect(Math.abs(r.lookLeft[1])).toBeLessThan(0.01);
+  expect(near(r.eye, 1.5, 1e-9)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('VR (simulated): eye 1.5 m above the floor for a seated wearer; the panel switches floors', async ({ page }) => {
+  const errors = await open(page);
+  await page.setInputFiles('#gw-input', [storey('1F'), storey('2F')]);
+  await waitFloor(page, '1F');
+  const seated = { position: [0.3, 1.15, 0.2], quaternion: [0, 0, 0, 1] }; // head 1.15 m above the room floor, off-centre
+  const a = await page.evaluate((head) => {
+    const sim = window.__gw.sim; const dt = 1 / 72;
+    sim.begin();
+    for (let i = 0; i < 12; i++) sim.step(dt, { head });
+    const eye = window.__gw.eyeWorld();
+    const target = sim.panelButton('2F');
+    const ray = { origin: eye, dir: target.map((v, k) => v - eye[k]) };
+    const hover = sim.step(dt, { head, right: { ray } }).hover;
+    sim.step(dt, { head, right: { ray, trigger: true } });
+    return { eyeH: window.__gw.eyeHeight(), eye, hover };
+  }, seated);
+  expect(near(a.eyeH, 1.5, 1e-9)).toBe(true);
+  expect(near(a.eye[1], 1.5)).toBe(true);
+  expect(a.hover).toBe('2F');
+  await waitFloor(page, '2F');
+  const b = await page.evaluate((head) => {
+    const sim = window.__gw.sim;
+    for (let i = 0; i < 12; i++) sim.step(1 / 72, { head });
+    const out = { eyeH: window.__gw.eyeHeight(), eye: window.__gw.eyeWorld(), pose: window.__gw.pose(), start: window.__gw.start };
+    sim.end();
+    return out;
+  }, seated);
+  expect(near(b.pose.y, 3)).toBe(true);
+  expect(near(b.eyeH, 1.5, 1e-9)).toBe(true);
+  expect(near(b.eye[1], 4.5)).toBe(true);
+  // The eye (not the tracked-space origin) stands on the floor's start point.
+  expect(near(b.eye[0], b.start.x, 1e-6) && near(b.eye[2], b.start.z, 1e-6)).toBe(true);
+  expect(errors).toEqual([]);
 });

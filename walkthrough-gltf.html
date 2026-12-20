@@ -16,6 +16,8 @@
     .gw-bar button.gw-primary { background: #2563eb; border-color: #2563eb; }
     .gw-bar button[disabled] { opacity: .45; cursor: default; }
     .gw-bar input[type=file] { display: none; }
+    .gw-floors { display: inline-flex; gap: 4px; }
+    .gw-floors[hidden] { display: none; }
     #gw-drop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 1;
       pointer-events: none; text-align: center; line-height: 1.8; font-size: 15px; color: #ccc; padding: 24px; }
     #gw-drop.gw-hidden { display: none; }
@@ -37,17 +39,20 @@
   <div class="gw-bar">
     <span class="gw-title">焼き込みモデルのウォークスルー</span>
     <label class="gw-file" for="gw-input">glbを開く</label>
-    <input id="gw-input" type="file" accept=".glb,.gltf,model/gltf-binary">
+    <input id="gw-input" type="file" accept=".glb,.gltf,model/gltf-binary" multiple>
+    <span id="gw-floors" class="gw-floors" role="group" aria-label="階" hidden></span>
     <button type="button" id="gw-reset" disabled>開始位置へ</button>
     <button type="button" id="gw-save-start" disabled>ここを開始位置に</button>
     <button type="button" id="gw-vr" class="gw-primary" disabled>VRで歩く</button>
   </div>
   <div id="gw-drop">glb ファイルをここにドロップするか、「glbを開く」で選んでください。<br>
+    階ごとの glb（名前に 1F・2F… を含むもの）は、まとめて選ぶと階を切り替えられます。<br>
     ファイルはこの端末の中だけで読み込み、どこにも送りません。</div>
   <div id="gw-msg" role="status"></div>
   <div id="gw-stats"></div>
-  <div id="gw-help">ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ ダブルクリック: その床へ移動
-VR: 左スティック 移動 ／ 右スティック左右 回転 ／ 右トリガー: 指した床へ移動 ／ B・Y: 開始位置へ</div>
+  <div id="gw-help">ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ ダブルクリック: その床へ移動 ／ 上の 1F・2F…: 階の切り替え
+VR: 左スティック 移動 ／ 右スティック左右 回転 ／ 右トリガー: 指した床へ移動 ／ B・Y: 開始位置へ
+VR の階の切り替え: 左手の上のパネルを右コントローラーで指して右トリガー</div>
   <script type="module" src="walkthrough-gltf/app.js"></script>
 </body>
 </html>
