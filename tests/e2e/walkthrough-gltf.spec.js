@@ -84,5 +84,6 @@ test('src outside this site is refused without fetching', async ({ page }) => {
   await page.goto('/walkthrough-gltf.html?src=https://example.com/a.glb');
   await page.waitForFunction(() => window.__gw && window.__gw.ready);
   await expect(page.locator('#gw-msg')).toContainText('相対パス');
-  expect(requests.some((u) => u.includes('example.com'))).toBe(false);
+  // The page's own URL carries example.com in its query, so check request hosts.
+  expect(requests.some((u) => new URL(u).hostname === 'example.com')).toBe(false);
 });
