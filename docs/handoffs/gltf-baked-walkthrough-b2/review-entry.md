@@ -101,10 +101,22 @@ The review ([independent-review-601cd0c.md](independent-review-601cd0c.md), fres
 | PR body and docs out of date | **Updated.** Quest 3 gate (below); the Quest procedure is now "pick the floor files one at a time" (`docs/walkthrough-gltf.md`, the page's drop text), with multi-select as the PC option. |
 | F5 10 Hz mesh raycast in VR, F6 saved-start y/z/yaw checks, F7 details, `window.__gw.sim` and other test hooks in production, wall collision, Draco | **Deferred** (not in this follow-up). |
 
-Quest 3 Human Gate (owner, S.K., on Quest 3 with the full-building bake, one ETC1S glb per floor): after right-stick turns the left stick walks where the eye looks; eye 1.5 m above the floor; stairs OK; walking into a bench keeps the height (acceptable for now). The Quest file picker cannot select several files; adding the floor files one at a time switches floors as intended.
+Quest 3 Human Gate (owner, S.K., on Quest 3 with the full-building bake, one ETC1S glb per floor; this was the behaviour of head 601cd0c — the Follow-up 2 and 3 changes have not been checked on Quest 3): after right-stick turns the left stick walks where the eye looks; eye 1.5 m above the floor; stairs OK; walking into a bench keeps the height (acceptable for now). The Quest file picker cannot select several files; adding the floor files one at a time switches floors as intended.
 
 Evidence (this follow-up):
 - Local Playwright on Windows (Chromium 1228): `tests/e2e/walkthrough-gltf.spec.js` 21 passed (11 before, 10 new).
 - Mutation checks: with the 601cd0c `app.js`, the five F1 tests, the F2 test and the F4 test fail; with the new `app.js` minus the `unlitCache.clear()` in `disposeModel()`, the F3 test fails (1 cached instead of 0).
 - `node --check` on `app.js` (as a module), the spec and the fixture script. `make-gltf-fixtures.js` still writes a byte-identical `tiny-room.glb` (SHA-256 061ea43c…); the new `externalUriGlb()` is built in memory only.
 - Not changed: `index.html`, `script.js`, `viewer.html`, `style.css`, `vercel.json`, `vendor/three.module.min.js` and the other existing vendor files, the vendored add-ons themselves, PR #66.
+
+## Follow-up 3 — independent re-review of 7357682 (2026-12-21)
+
+A second fresh-context independent review (chain: full@601cd0c + delta@601cd0c..7357682) found no must-fix items and three recommendations. Changes in this follow-up:
+
+| Finding | Action |
+|---|---|
+| R1 a same-site `?src=` path that redirects could be followed to another host | **Fixed.** The `?src=` fetch uses `redirect: 'error'`. Not covered by an e2e test (the test server has no redirect route). |
+| R3 licence notices: meshoptimizer year range, zstddec / Apache-2.0 texts only linked | **Updated** `vendor/three-addons/THIRD-PARTY-NOTICES.md`: full zstddec text (MIT, with the Zstandard BSD text it carries; from npm zstddec 0.1.0) and the full Apache License 2.0 text (copied from npm typescript 5.6.3's LICENSE.txt); a note that the bundled meshopt decoder says 2016-2022 while the copied text keeps the npm package's range. No vendored file changed. |
+| R4 the Quest 3 gate was of the 601cd0c behaviour | **Clarified** above and in the PR body. A short Quest 3 check of one ETC1S floor on this head is recommended, because the loader's URL handling (F2) is on every load path. |
+
+Deferred, as before: F5–F7, test hooks in production, wall collision, Draco; the transcoder allow-check is a same-site path prefix (never another host); the refusal message wording.

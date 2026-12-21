@@ -579,7 +579,8 @@ window.addEventListener('drop', (e) => {
     showMessage('src には同じサイト内の相対パスだけを指定できます。', true, 0);
     return;
   }
-  fetch(url).then((r) => {
+  // redirect: 'error' — a same-site path that redirects elsewhere must not be followed.
+  fetch(url, { redirect: 'error' }).then((r) => {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     return r.arrayBuffer().then((b) => {
       let name = url.pathname.split('/').pop();
