@@ -1,0 +1,49 @@
+[
+  {
+    "item": "authorized_location",
+    "result": "confirmed",
+    "verifiedBy": "human:S.K.",
+    "route": "human_record",
+    "at": "2026-12-21T01:24:55Z",
+    "evidence": "https://github.com/airesearchagl-art/ArchView360/blob/ffc7504285615b9a0e2569827df1bdac4d8454b5/review-records/pr67/human_confirmation_df7b813.md",
+    "repository": "airesearchagl-art/ArchView360",
+    "pr": 67,
+    "head": "df7b8130219ff6d25af90fb46048f76ed7d70e8a",
+    "originalRepository": "airesearchagl-art/ArchView360",
+    "pathPrefix": "review-records/pr67/"
+  },
+  {
+    "item": "independence",
+    "result": "confirmed",
+    "verifiedBy": "human:S.K.",
+    "route": "human_record",
+    "at": "2026-12-21T01:24:55Z",
+    "evidence": "https://github.com/airesearchagl-art/ArchView360/blob/ffc7504285615b9a0e2569827df1bdac4d8454b5/review-records/pr67/human_confirmation_df7b813.md",
+    "repository": "airesearchagl-art/ArchView360",
+    "pr": 67,
+    "head": "df7b8130219ff6d25af90fb46048f76ed7d70e8a"
+  },
+  {
+    "item": "non_author",
+    "result": "confirmed",
+    "verifiedBy": "human:S.K.",
+    "route": "human_record",
+    "at": "2026-12-21T01:24:55Z",
+    "evidence": "https://github.com/airesearchagl-art/ArchView360/blob/ffc7504285615b9a0e2569827df1bdac4d8454b5/review-records/pr67/human_confirmation_df7b813.md",
+    "repository": "airesearchagl-art/ArchView360",
+    "pr": 67,
+    "head": "df7b8130219ff6d25af90fb46048f76ed7d70e8a"
+  },
+  {
+    "item": "poster_authorization",
+    "result": "confirmed",
+    "verifiedBy": "human:S.K.",
+    "route": "human_record",
+    "at": "2026-12-21T01:24:55Z",
+    "evidence": "https://github.com/airesearchagl-art/ArchView360/blob/ffc7504285615b9a0e2569827df1bdac4d8454b5/review-records/pr67/human_confirmation_df7b813.md",
+    "repository": "airesearchagl-art/ArchView360",
+    "pr": 67,
+    "head": "df7b8130219ff6d25af90fb46048f76ed7d70e8a",
+    "poster": "human"
+  }
+]
