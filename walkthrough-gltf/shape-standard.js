@@ -95,6 +95,8 @@ function reader(json, buffer) {
 const GENERIC = /^(?:root(?: node)?|scene|model|untitled|mesh|node|geom(?:etry)?|geom3d|group|component|グループ|コンポーネント|構成要素)?[\s_#.\-]*\d*$/i;
 const clean = (s) => String(s || '').normalize('NFKC').trim();
 const named = (s) => !GENERIC.test(clean(s));
+// A group per floor ("1F", "B1階", "RF") says where, not what.
+const FLOOR = /^(?:B?\d{1,3}|M\d?|P?R|PH\d?)\s*(?:F|FL|階)(?:[^A-Za-z]|$)|^屋上|^屋根階/i;
 // "壁#12", "壁-03", "壁 (3)" -> "壁": copies of one thing get one name
 const family = (s) => clean(s).replace(/[\s_#.\-・]*[(]?\d+[)]?$/, '').trim() || clean(s);
 
@@ -362,8 +364,8 @@ export async function readStandard(buffer, { name = '', parse } = {}) {
   const nameAt = (p, d) => { for (let i = Math.min(d, p.trail.length) - 1; i >= 0; i--) if (named(p.trail[i].name)) return family(p.trail[i].name); return NO_NAME; };
   const ways = [...Array.from({ length: deepest }, (_, i) => ({ key: `depth${i + 1}`, label: `入れ子の${i + 1}段目の名前`, of: (p) => nameAt(p, i + 1) })),
     { key: 'name', label: 'いちばん内側の名前', of: (p) => family(p.own) || NO_NAME }, { key: 'material', label: '材質', of: (p) => matName(p.materials[0]) }];
-  const score = (w) => { const c = new Map(); for (const p of parts) { const k = w.of(p); c.set(k, (c.get(k) || 0) + 1); } return { kinds: c.size, bare: (c.get(NO_NAME) || 0) / parts.length }; };
-  const good = (w, least) => { const s = score(w); return s.kinds >= least && s.kinds <= LIMIT.categories && s.bare <= 0.5; };
+  const score = (w) => { const c = new Map(); for (const p of parts) { const k = w.of(p); c.set(k, (c.get(k) || 0) + 1); } return { kinds: c.size, bare: (c.get(NO_NAME) || 0) / parts.length, floors: [...c.keys()].filter((k) => FLOOR.test(k)).length }; };
+  const good = (w, least) => { const s = score(w); return s.kinds >= least && s.kinds <= LIMIT.categories && s.bare <= 0.5 && s.floors < s.kinds / 2; };
   let grouping = (ways.slice(0, -1).find((w) => good(w, 3)) || ways.slice(0, -1).find((w) => good(w, 2)) || ways[ways.length - 1]).key;
   function categorise() {
     const w = ways.find((x) => x.key === grouping); const c = new Map(); for (const p of parts) { p.category = w.of(p); c.set(p.category, (c.get(p.category) || 0) + 1); }
