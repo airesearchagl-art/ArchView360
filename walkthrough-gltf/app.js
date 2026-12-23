@@ -19,6 +19,10 @@
 // KTX2Loader, and EXT_meshopt_compression through the meshopt decoder. Draco
 // is not bundled.
 //
+// Shape review: a glb marked by skp-html-converter (scene.extras.shc) has no
+// baked light and opens in the shape review mode (shape-review.js). Every other
+// glb is handled as baked, as before.
+//
 // This page does not touch the panorama viewer (index.html / script.js) or
 // project.json.
 
@@ -26,6 +30,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
+import { createShapeReview, shapeInfo } from './shape-review.js';
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -129,6 +134,7 @@ function showMessage(text, isError = false, ms = 4000) {
 
 function disposeModel() {
   if (!model) return;
+  review.detach();
   scene.remove(model);
   model.traverse((o) => {
     if (!o.isMesh) return;
@@ -173,7 +179,7 @@ function toUnlit(src) {
   return dst;
 }
 
-function prepareModel(root) {
+function prepareModel(root, shape = false) {
   unlitCache.clear();
   const mats = new Set(); const texs = new Set();
   let tris = 0; let meshes = 0;
@@ -182,7 +188,8 @@ function prepareModel(root) {
     meshes++;
     const g = o.geometry;
     tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
-    o.material = Array.isArray(o.material) ? o.material.map(toUnlit) : toUnlit(o.material);
+    const convert = shape ? review.material : toUnlit;
+    o.material = Array.isArray(o.material) ? o.material.map(convert) : convert(o.material);
     let opaque = true;
     for (const m of [].concat(o.material)) {
       mats.add(m);
@@ -360,6 +367,32 @@ function startFromHash() {
   return { x: v[0], y: v[1], z: v[2], yaw: THREE.MathUtils.degToRad(v.length > 3 ? v[3] : 0), auto: 'url' };
 }
 
+// ---------------------------------------------------------------- shape review
+const review = createShapeReview({
+  scene, canvas, renderer, walkCamera: camera,
+  floors: () => floors,
+  message: (t) => showMessage(t),
+  xrActive: () => xrActive(),
+  reload: () => { const f = current; current = null; if (f) selectFloor(floors.indexOf(f)); },
+  selfCheck: window.SHC_PACKAGE && window.SHC_SELF_CHECK ? () => window.SHC_SELF_CHECK(debug, renderer) : null,
+});
+debug.review = review.api;
+
+// The other floors, drawn together with the shown one (shape review only: a
+// baked floor is too large for that). A floor that fails to load is reported.
+async function addOtherFloors(shown) {
+  for (const f of floors) {
+    if (f === shown) continue;
+    const gltf = await parseGlb(await readFloor(f));
+    const info = shapeInfo(gltf);
+    if (!info) throw new Error(`${f.label} は形状確認用の glb ではありません`);
+    model.add(gltf.scene);
+    review.addPart(info, gltf.scene);
+  }
+}
+const readFloor = async (f) => f.buffer || (f.load ? f.load() : f.file.arrayBuffer());
+const parseGlb = (buf) => new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+
 // ---------------------------------------------------------------- pose helpers
 const _up = new THREE.Vector3(0, 1, 0);
 const _head = new THREE.Vector3();
@@ -488,7 +521,7 @@ async function selectFloor(i) {
   if (f === current && model) { if (startPose) applyPose(startPose); return; }
   switching = f; debug.loading = true; refreshFloorUI();
   try {
-    const buf = f.buffer || await f.file.arrayBuffer();
+    const buf = await readFloor(f);
     current = (await loadArrayBuffer(buf, f.name, f.size, floors.length === 1)) ? f : null;
   } catch (err) {
     debug.error = String(err && err.message || err);
@@ -528,12 +561,14 @@ async function loadArrayBuffer(buf, name, size, useHash) {
   disposeModel();
   const blockedNote = () => (blockedUris.length ? `（glb の中の外部参照 ${blockedUris.length} 件は読み込んでいません）` : '');
   try {
-    const gltf = await new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+    const gltf = await parseGlb(buf);
+    const shape = shapeInfo(gltf);
     debug.blockedUris = blockedUris.length;
-    model = gltf.scene;
+    model = shape ? new THREE.Group().add(gltf.scene) : gltf.scene; // a group: other floors may join it
     scene.add(model);
+    if (shape && review.all) await addOtherFloors(switching);
     model.updateMatrixWorld(true);
-    prepareModel(model);
+    prepareModel(model, !!shape);
     debug.usedExtensions = (gltf.parser?.json?.extensionsUsed || []).slice();
     debug.fileName = name;
     modelKey = `gw-start:${name}:${size}`;
@@ -543,6 +578,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model));
     debug.start = { ...startPose };
     applyPose(startPose);
+    if (shape) review.attach(shape, gltf.scene);
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
@@ -602,13 +638,16 @@ ui.saveStart.addEventListener('click', () => {
 // ---------------------------------------------------------------- desktop input
 const keys = new Set();
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight']);
-window.addEventListener('keydown', (e) => { if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); } });
+window.addEventListener('keydown', (e) => {
+  if (review.active && (review.orbiting() || e.target.closest?.('input'))) return; // typing an ID, or looking from outside
+  if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); }
+});
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 let drag = null;
 canvas.addEventListener('pointerdown', (e) => {
-  if (renderer.xr.isPresenting) return;
+  if (renderer.xr.isPresenting || review.orbiting()) return;
   drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
   canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing';
 });
@@ -633,7 +672,7 @@ function worldNormal(hit) {
 }
 
 canvas.addEventListener('dblclick', (e) => {
-  if (!model) return;
+  if (!model || review.orbiting()) return;
   const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
   const hit = raycaster.intersectObjects(floorMeshes, false)[0];
@@ -649,6 +688,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  review.resize();
 });
 
 const _fwd = new THREE.Vector3();
@@ -956,7 +996,7 @@ renderer.setAnimationLoop(() => {
   easeHeight(dt);
   panel.visible = xrActive() && floors.length >= 2;
   debug.floorStatus = state.floorStatus;
-  renderer.render(scene, camera);
+  renderer.render(scene, review.active ? review.camera() : camera);
   updateStats(dt);
 });
 
@@ -989,4 +1029,8 @@ debug.sim = {
     return new THREE.Vector3().setFromMatrixPosition(b.mesh.matrixWorld).toArray();
   },
 };
+// Offline package: the floors come from the package itself (see skp-html-converter).
+if (window.SHC_PACKAGE) {
+  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, load: f.load })));
+}
 debug.ready = true;
