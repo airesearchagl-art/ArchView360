@@ -7,8 +7,9 @@
 //
 // The host (app.js) still does the loading, the floor list, blocking of
 // external uris, walking and VR. This file adds what a shape check needs: view
-// from outside, categories on/off, section planes, picking a member, spaces,
-// and what changed since the previous version.
+// from outside, categories on/off, section planes with solid cut faces, picking
+// a member, spaces, several floors together, and what changed since the
+// previous version.
 //
 // The same file is bundled into the offline package, where the page is opened
 // by double click (file:). It makes no request of its own.
@@ -17,11 +18,14 @@
 // to the user) are SketchUp's: mm, z up. x = X, y = Z, z = -Y.
 
 import * as THREE from 'three';
+import { cut, inFace, outlines } from './section-cap.js';
 
 const FORMAT = 'shc-model/1';
 const CHANGE = { 追加: 0x16a34a, 寸法: 0xea580c, 移動: 0x2563eb, 属性: 0x9333ea, 材質: 0x9333ea, 削除: 0xdc2626 };
 const PICK = 0xffc400;
-const CUT = 0x4b2e2e;
+const CUT = { solid: 0x2b3038, see: 0x7fb2cc, line: 0xf4f6f8, open: 0xff7a1a }; // cut faces, their outlines, solids that do not close
+// Floors shown together: above this, the panel says how heavy it is and asks first.
+const HEAVY = { triangles: 1e6, bytes: 100e6 };
 
 const toWorld = (p, t = new THREE.Vector3()) => t.set(p[0] / 1000, p[2] / 1000, -p[1] / 1000);
 const mm = (v) => Math.round(v).toLocaleString('ja-JP');
@@ -53,6 +57,7 @@ const CSS = `
 #sr .sr-note { color: #ffd27a; margin: 0 0 6px; }
 #sr ul { margin: 0; padding: 0; list-style: none; }
 #sr li button { width: 100%; text-align: left; margin: 2px 0; }
+#sr .sr-warn { color: #ffd27a; margin: 4px 0; }
 body.sr-on #gw-help { display: none; }
 body.sr-on #gw-stats { max-width: calc(100% - 310px); }
 @media (max-width: 640px) { #sr { top: auto; left: 8px; width: auto; height: 38vh; } body.sr-on #gw-stats { display: none; } }
@@ -69,7 +74,7 @@ function el(tag, props = {}, ...kids) {
   return e;
 }
 
-// host = { scene, canvas, renderer, walkCamera, floors(), current(), parse(buf), addToModel(group), rescan(), reload(), message(text), xrActive() }
+// host = { scene, canvas, renderer, walkCamera, floors(), reload(), message(text), xrActive(), selfCheck }
 export function createShapeReview(host) {
   const { scene, canvas, renderer } = host;
   const cam = new THREE.PerspectiveCamera(45, 1, 0.05, 2000);
@@ -79,8 +84,9 @@ export function createShapeReview(host) {
   sun.position.set(0.5, 1, 0.8);
   lights.add(new THREE.HemisphereLight(0xffffff, 0x8a8f98, 2.0), sun);
   const extra = new THREE.Group();   // highlight, changes, spaces: rebuilt when needed
-  const uCut = { value: 0 };
+  const caps = new THREE.Group();    // the cut faces of the section planes
   const planes = [new THREE.Plane(), new THREE.Plane(), new THREE.Plane()];
+  const clips = planes.map(() => new THREE.Plane()); // the same, 0.05 mm further out: a face lying exactly in a plane is kept whole
   let on = false;
   let walking = false;
   let parts = [];                    // [{ info, root }] one per shown level
@@ -88,51 +94,128 @@ export function createShapeReview(host) {
   let panel = null;
   const materials = new Map();
   // Kept while switching floors.
-  const view = { hidden: new Set(), section: [null, null, null], flip: [false, false, false], edges: true, spaces: false, changes: false, all: false };
+  const view = { hidden: new Set(), section: [null, null, null], flip: [false, false, false], edges: true, spaces: false, changes: false };
+  let picked = null;                 // labels of the floors ticked to be shown together, or null: one floor
+  let together = null;               // those that are loaded that way
+  let cuts = [null, null, null];     // per axis: { at, faces, open, lines } of the shown categories
   let fresh = true;
-  let refit = false;                 // set when all floors are shown or hidden
+  let refit = false;                 // set when other floors are added or left out
   const seenReference = new Set();   // reference points start hidden
 
-  // ---- materials: lit, with the inside of a cut solid shown in one flat colour
+  // ---- materials: lit. Pushed back a little, so that lines and cut faces win where they coincide.
+  // How a picture lets light through: 'none' (every pixel solid), 'holes' (solid
+  // with holes, e.g. punched metal) or 'veil' (nowhere solid, e.g. figured glass).
+  function seeThrough(map) {
+    const N = 64; const cv = document.createElement('canvas'); cv.width = N; cv.height = N;
+    const x = cv.getContext('2d', { willReadFrequently: true });
+    if (!x || !map.image) return 'holes';
+    x.imageSmoothingEnabled = false; x.drawImage(map.image, 0, 0, N, N);
+    const d = x.getImageData(0, 0, N, N).data; let solid = 0; let clear = 0;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 250) solid++; else clear++;
+    return clear === 0 ? 'none' : solid === 0 ? 'veil' : 'holes';
+  }
+  const pictures = new Map();        // the same picture comes once per floor: keep one copy on the GPU
   function material(src) {
     if (materials.has(src)) return materials.get(src);
-    const m = new THREE.MeshLambertMaterial({ color: src.color, map: src.map || null, side: THREE.DoubleSide,
-      transparent: src.transparent, opacity: src.opacity, depthWrite: !src.transparent, clippingPlanes: active(),
-      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-    if (!src.transparent) {
-      m.onBeforeCompile = (s) => {
-        s.uniforms.uCut = uCut;
-        s.uniforms.uCutColor = { value: new THREE.Color(CUT) };
-        s.fragmentShader = s.fragmentShader.replace('void main() {', 'uniform float uCut;\nuniform vec3 uCutColor;\nvoid main() {')
-          .replace('#include <tonemapping_fragment>', 'if (uCut > 0.5 && !gl_FrontFacing) gl_FragColor = vec4(uCutColor, 1.0);\n#include <tonemapping_fragment>');
-      };
+    let map = src.map || null;
+    if (map && map.name) {
+      if (pictures.has(map.name)) { const same = pictures.get(map.name); if (same !== map) { map.dispose(); map.image?.close?.(); map = same; } } else pictures.set(map.name, map);
     }
+    const kind = map && src.transparent && src.opacity === 1 ? seeThrough(map) : src.transparent ? 'veil' : 'none';
+    const m = new THREE.MeshLambertMaterial({ color: src.color, map, side: THREE.DoubleSide, transparent: kind !== 'none', opacity: src.opacity,
+      depthWrite: kind !== 'veil', alphaTest: kind === 'holes' ? 0.02 : 0, clippingPlanes: active(),
+      polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
+    m.userData.see = kind === 'veil';
     src.dispose();
     materials.set(src, m);
     return m;
   }
 
-  const active = () => planes.filter((_, i) => view.section[i] !== null);
-  function applySection() {
+  const active = (list = clips, but = -1) => list.filter((_, i) => i !== but && view.section[i] !== null);
+  let capCost = 0; let capTimer = null; // ms the last cut took; a slow one waits until the slider rests
+  function applySection(sliding = false) {
     const N = [[-1, 0, 0], [0, 0, 1], [0, -1, 0]]; // keep the smaller side of X, Y, Z (model axes)
     planes.forEach((p, i) => {
       if (view.section[i] === null) return;
       p.normal.fromArray(N[i]); p.constant = view.section[i] / 1000;
       if (view.flip[i]) p.negate();
+      clips[i].copy(p).constant += 5e-5;
     });
     const list = active();
-    uCut.value = list.length ? 1 : 0;
     renderer.localClippingEnabled = list.length > 0;
     const set = (m) => { m.clippingPlanes = list; m.needsUpdate = true; };
     for (const m of materials.values()) set(m);
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) set(o.material); });
     extra.traverse((o) => { if (o.material && !o.isSprite) set(o.material); });
+    clearTimeout(capTimer);
+    if (sliding && capCost > 40) { clear(caps); capTimer = setTimeout(rebuildCaps, 150); } else rebuildCaps();
+  }
+
+  // ---- cut faces: flat polygons that close every cut solid
+  const shown = (category) => !view.hidden.has(category);
+  function cutAt(axis) {
+    const at = view.section[axis];
+    if (at === null) return null;
+    if (cuts[axis] && cuts[axis].at === at) return cuts[axis];
+    const list = [];
+    for (const part of parts) {
+      for (const mesh of meshesOf(part)) {
+        if (!shown(mesh.userData.category)) continue;
+        mesh.updateWorldMatrix(true, false);
+        list.push({ mesh, owner: part, see: !!mesh.material.userData.see });
+      }
+    }
+    const r = cut(list, axis, at / 1000);
+    return { at, ...r, lines: outlines(r.faces) };
+  }
+  function capColor(f) {
+    if (selected && selected.part === f.owner && selected.index === f.member) return PICK;
+    const m = f.owner.info.members[f.member];
+    if (view.changes && m.change) return CHANGE[m.change[0]];
+    return f.see ? CUT.see : CUT.solid;
+  }
+  // a point of the plane (its two other axes, in m) -> world
+  const onPlane = (axis, at, p) => { const q = [0, 0, 0]; q[axis] = at; q[(axis + 1) % 3] = p[0] * 1000; q[(axis + 2) % 3] = p[1] * 1000; return toWorld(q); };
+  function rebuildCaps() {
+    const t0 = performance.now();
+    clear(caps);
+    cuts = [0, 1, 2].map(cutAt);
+    cuts.forEach((k, axis) => {
+      if (!k) return;
+      const others = active(clips, axis);
+      const pos = []; const col = []; const idx = []; const c = new THREE.Color();
+      for (const f of k.faces) {
+        const start = pos.length / 3; c.set(capColor(f));
+        for (const r of [f.outer, ...f.holes]) for (const p of r) { pos.push(...onPlane(axis, k.at, p).toArray()); col.push(c.r, c.g, c.b); }
+        for (const t of f.triangles) idx.push(t[0] + start, t[1] + start, t[2] + start);
+      }
+      const add = (o) => { o.userData.axis = axis; caps.add(o); };
+      if (idx.length) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx);
+        add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, clippingPlanes: others, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2 })));
+      }
+      const line = (points, color) => { if (points.length) add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color, clippingPlanes: others }))); };
+      line(k.lines.map((p) => onPlane(axis, k.at, p)), CUT.line);
+      line(k.open.flatMap((o) => o.lines.flatMap((r) => r.slice(1).flatMap((p, i) => [onPlane(axis, k.at, r[i]), onPlane(axis, k.at, p)]))), CUT.open);
+    });
+    if (panel) paintCut();
+    capCost = performance.now() - t0;
+  }
+  // members cut now that could not be closed
+  const openNow = () => new Set(cuts.flatMap((k) => (k ? k.open.map((o) => o.owner.info.members[o.member].id) : [])));
+  let cutNote = null;
+  function paintCut() {
+    if (!cutNote) return;
+    const ids = [...openNow()];
+    cutNote.hidden = !ids.length;
+    cutNote.textContent = ids.length ? `形が閉じていないため、切り口をふさげない部材：${ids.length}（オレンジの線）　${ids.slice(0, 3).join('、')}${ids.length > 3 ? ' ほか' : ''}` : '';
   }
 
   // ---- attach / detach
-  function attach(info, root) {
-    if (!on) { scene.add(lights, extra); on = true; }
-    addPart(info, root);
+  function attach(info, root, label) {
+    if (!on) { scene.add(lights, extra, caps); on = true; }
+    addPart(info, root, label);
     if (fresh) {
       walking = false; fit([1, 0.75, 1]); fresh = false;
     }
@@ -140,8 +223,8 @@ export function createShapeReview(host) {
     refresh();
   }
 
-  function addPart(info, root) {
-    parts.push({ info, root });
+  function addPart(info, root, label = info.level) {
+    parts.push({ info, root, label }); cuts = [null, null, null];
     for (const m of info.members) {
       if (m.reference && !seenReference.has(m.category)) { seenReference.add(m.category); view.hidden.add(m.category); }
     }
@@ -152,10 +235,11 @@ export function createShapeReview(host) {
 
   // The host is about to free the model.
   function detach() {
-    clear(extra);
+    clearTimeout(capTimer);
+    clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
     parts = []; selected = null; materials.clear();
-    if (on) { scene.remove(lights, extra); on = false; renderer.localClippingEnabled = false; }
+    if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
     document.body.classList.remove('sr-on');
   }
@@ -244,6 +328,7 @@ export function createShapeReview(host) {
       if (view.spaces) p.info.spaces.forEach((s, n) => extra.add(...spaceMeshes(s, n)));
     }
     if (selected && selected.part) extra.add(...memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
+    cuts = [null, null, null]; // the shown categories may have changed
     applySection();
   }
 
@@ -262,10 +347,25 @@ export function createShapeReview(host) {
     const hits = [];
     for (const p of parts) for (const o of meshesOf(p)) if (o.visible) hits.push(...ray.intersectObject(o, false).map((h) => ({ ...h, part: p })));
     hits.sort((a, b) => a.distance - b.distance);
-    const list = active();
+    const list = active(planes);
     const h = hits.find((x) => list.every((pl) => pl.distanceToPoint(x.point) >= -1e-6));
+    const c = pickCap();
+    if (c && (!h || c.distance <= h.distance + 1e-6)) return c;
     if (!h) return null;
     return { part: h.part, index: Math.round(h.object.geometry.attributes._member.getX(h.face.a)), point: h.point };
+  }
+  function pickCap() {
+    let best = null;
+    cuts.forEach((k, axis) => {
+      if (!k) return;
+      const point = ray.ray.intersectPlane(planes[axis], new THREE.Vector3());
+      if (!point || active(planes, axis).some((pl) => pl.distanceToPoint(point) < -1e-6)) return;
+      const distance = point.distanceTo(ray.ray.origin);
+      const m = [point.x, -point.z, point.y]; const p = [m[(axis + 1) % 3], m[(axis + 2) % 3]];
+      const f = k.faces.filter((q) => inFace(p, q)).sort((a, b) => a.area - b.area)[0];
+      if (f && (!best || distance < best.distance)) best = { part: f.owner, index: f.member, point, distance };
+    });
+    return best;
   }
   function pickAt(x, y) {
     const r = canvas.getBoundingClientRect();
@@ -372,6 +472,36 @@ export function createShapeReview(host) {
     for (const p of parts) for (const m of p.info.members) c.set(m.category, (c.get(m.category) || 0) + 1);
     return [...c].sort((a, b) => a[0].localeCompare(b[0], 'ja'));
   };
+  // ---- several floors together (an atrium, a stair well)
+  const weigh = (labels) => {
+    const list = host.floors().filter((f) => labels.has(f.label));
+    return { floors: list.length, bytes: list.reduce((s, f) => s + (f.size || 0), 0), triangles: list.every((f) => f.triangles !== undefined) ? list.reduce((s, f) => s + f.triangles, 0) : null };
+  };
+  const heavy = (w) => w.bytes > HEAVY.bytes || (w.triangles || 0) > HEAVY.triangles;
+  const weight = (w) => `${w.triangles === null ? '' : `三角形 ${w.triangles.toLocaleString('ja-JP')}・`}${w.bytes < 1e5 ? `${Math.ceil(w.bytes / 1e3)}KB` : `${(w.bytes / 1e6).toFixed(1)}MB`}`;
+  // Shows these floors together (labels), or only the current one (null).
+  function showFloors(labels) {
+    const now = labels && labels.size > 1 ? new Set(labels) : null;
+    picked = now;
+    if (String(now && [...now].sort()) === String(together && [...together].sort())) { refresh(); return; }
+    together = now; refit = true; host.reload(now);
+  }
+  function floorRows() {
+    const all = host.floors();
+    if (all.length < 2) return [];
+    const labels = parts.map((p) => p.label);
+    const want = picked || new Set(labels);
+    const w = weigh(want); const waiting = heavy(w) && [...want].some((l) => !labels.includes(l));
+    const tick = (l, v) => { const s = new Set(want); if (v) s.add(l); else s.delete(l); if (!s.size) return refresh(); if (heavy(weigh(s))) { picked = s; return refresh(); } return showFloors(s); };
+    const everything = new Set(all.map((f) => f.label));
+    return [el('h2', {}, '階を重ねる（吹き抜けなど）'),
+      ...all.map((f) => el('label', {}, el('input', { type: 'checkbox', checked: want.has(f.label), on: { change: (e) => tick(f.label, e.target.checked) } }), el('span', {}, f.label),
+        el('span', { className: 'sr-num', style: 'flex:none' }, weight(weigh(new Set([f.label])))))),
+      el('div', { className: 'sr-num' }, `合計 ${w.floors}階　${weight(w)}`),
+      ...(waiting ? [el('p', { className: 'sr-warn' }, '大きいので、表示が遅くなったり、メモリが足りなくなったりするおそれがあります。階を減らすか、このまま読み込むかを選んでください。'),
+        el('div', { className: 'sr-row' }, el('button', { type: 'button', on: { click: () => showFloors(want) } }, 'このまま読み込む'), el('button', { type: 'button', on: { click: () => { picked = together; refresh(); } } }, 'やめる'))]
+        : [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'aria-pressed': String(labels.length === all.length), on: { click: () => { if (heavy(weigh(everything))) { picked = everything; refresh(); } else showFloors(everything); } } }, '全階を表示'))])];
+  }
   const check = (label, checked, change, ...more) => el('label', {}, el('input', { type: 'checkbox', checked, on: { change: (e) => { change(e.target.checked); refresh(); } } }), el('span', {}, label), ...more);
 
   function details() {
@@ -388,7 +518,7 @@ export function createShapeReview(host) {
     return [el('dl', {}, ...row('ID', m.id), ...(m.name ? row('名前', m.name) : []), ...row('部位', m.category), ...row('階', m.level),
       ...Object.entries(m.attrs || {}).flatMap(([k, v]) => row(A[k] || k, v)),
       ...row('外形mm', `${[0, 1, 2].map((i) => mm(b[i] - a[i])).join(' × ')}（X×Y×Z）`),
-      ...row('位置mm', `X ${mm(a[0])}　Y ${mm(a[1])}　Z ${mm(a[2])}`), ...(m.change ? row('変更', m.change.join('・')) : []))];
+      ...row('位置mm', `X ${mm(a[0])}　Y ${mm(a[1])}　Z ${mm(a[2])}`), ...(m.open ? row('切り口', '形が閉じていないので、断面でふさげない所があります') : []), ...(m.change ? row('変更', m.change.join('・')) : []))];
   }
 
   function refresh() {
@@ -411,8 +541,8 @@ export function createShapeReview(host) {
       el('h2', {}, '見る向き'),
       el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t)),
         el('button', { type: 'button', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く')),
-      ...(host.floors().length > 1 ? [check('全部の階を重ねる', view.all, (v) => { view.all = v; refit = true; host.reload(); })] : []),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
+      ...floorRows(),
       el('h2', {}, `部位（${members.length}部材）`),
       ...categories().map(([c, n]) => check(c, !view.hidden.has(c), (v) => { if (v) view.hidden.delete(c); else view.hidden.add(c); }, el('span', { className: 'sr-num', style: 'flex:none' }, String(n)))),
       el('h2', {}, '断面（mm）'),
@@ -422,9 +552,10 @@ export function createShapeReview(host) {
         return el('div', { className: 'sr-row' },
           el('button', { type: 'button', 'aria-pressed': String(cut), on: { click: () => { view.section[i] = cut ? null : Math.round((range[i][0] + range[i][1]) / 2); refresh(); } } }, ax),
           el('input', { type: 'range', min: range[i][0] - 10, max: range[i][1] + 10, step: 10, value: cut ? view.section[i] : range[i][1], disabled: !cut, 'aria-label': `${ax}の断面`, 'data-k': `s${i}`,
-            on: { input: (e) => { view.section[i] = Number(e.target.value); val.textContent = mm(view.section[i]); applySection(); } } }),
+            on: { input: (e) => { view.section[i] = Number(e.target.value); val.textContent = mm(view.section[i]); applySection(true); } } }),
           val, el('button', { type: 'button', disabled: !cut, 'aria-label': `${ax}の残す側を入れ替える`, on: { click: () => { view.flip[i] = !view.flip[i]; refresh(); } } }, '⇄'));
       }),
+      cutNote = el('p', { className: 'sr-warn', hidden: true }),
       ...(parts.some((p) => p.info.spaces.length) ? [el('h2', {}, '空間'), check('空間を重ねる', view.spaces, (v) => { view.spaces = v; if (!v && selected && selected.space) selected = null; }),
         ...(view.spaces ? [el('ul', {}, ...parts.flatMap((p) => p.info.spaces).map((s) => el('li', {}, el('button', { type: 'button', 'aria-pressed': String(!!selected && selected.space === s), on: { click: () => select({ space: s }) } }, `${s.id}　${s.name}`))))] : [])] : []),
       ...(info.previous_version ? [el('h2', {}, `前の版との違い（この表示で${changed.length}件）`), check('色分けする', view.changes, (v) => { view.changes = v; }),
@@ -436,6 +567,7 @@ export function createShapeReview(host) {
         ...(info.previous_version ? [el('dt', {}, '前の版'), el('dd', {}, info.previous_version)] : [])),
       ...(host.selfCheck ? [el('button', { type: 'button', on: { click: host.selfCheck } }, '自己点検（結果を保存）')] : []),
     );
+    paintCut();
     panel.scrollTop = keep;
     if (focus) panel.querySelector(`[data-k="${focus}"]`)?.focus();
   }
@@ -445,13 +577,20 @@ export function createShapeReview(host) {
     material, attach, detach, camera, orbiting, addPart,
     get active() { return on; },
     get walking() { return walking; },
-    get all() { return view.all; },
+    get together() { return together; },
+    single() { picked = null; together = null; refit = true; }, // a floor button: that floor alone
     resize: place,
     // for tests and the self check
     api: {
       state: () => ({ on, walking, levels: parts.map((p) => p.info.level), members: parts.flatMap((p) => p.info.members.map((m) => m.id)), hidden: [...view.hidden], section: view.section.slice(),
         visible: parts.flatMap((p) => { const s = new Set(); for (const o of meshesOf(p)) if (o.visible) for (const r of o.userData.ranges) s.add(p.info.members[r[0]].id); return [...s]; }),
         selected: selected && (selected.space ? selected.space.id : selected.part.info.members[selected.index].id), overlays: extra.children.length }),
+      // the cut faces, in mm: area by member, and the members that do not close
+      caps: () => cuts.map((k) => k && { at: k.at, open: [...new Set(k.open.map((o) => o.owner.info.members[o.member].id))], lines: k.lines.length / 2,
+        faces: k.faces.map((f) => ({ id: f.owner.info.members[f.member].id, see: f.see, area: (f.area - f.holes.reduce((s, h) => s + Math.abs(h.reduce((t, a, i) => { const b = h[(i + 1) % h.length]; return t + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2, 0)) * 1e6, box: f.box.map((x) => x * 1000), holes: f.holes.length,
+          covered: f.triangles.reduce((s, t) => { const p = [f.outer, ...f.holes].flat(); const [a, b, c] = t.map((i) => p[i]); return s + Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2; }, 0) * 1e6 })) }),
+      section(axis, at) { view.section[axis] = at; applySection(); }, // what the slider does
+      floors: (labels) => showFloors(labels && new Set(labels)), heavy: (labels) => heavy(weigh(new Set(labels))), limits: HEAVY,
       // drawn boxes in the model's mm: the picked member, the spaces
       boxes: () => extra.children.filter((o) => o.isMesh).map((o) => { const b = drawnBox(o); return { space: o.userData.space && o.userData.space.id, min: [b.min.x, -b.max.z, b.min.y].map((v) => v * 1000), max: [b.max.x, -b.min.z, b.max.y].map((v) => v * 1000) }; }),
       set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') view.hidden = new Set(v); else if (k === 'walking') walking = v; else view[k] = v; refresh(); },

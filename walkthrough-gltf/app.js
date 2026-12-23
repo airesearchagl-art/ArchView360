@@ -373,21 +373,22 @@ const review = createShapeReview({
   floors: () => floors,
   message: (t) => showMessage(t),
   xrActive: () => xrActive(),
-  reload: () => { const f = current; current = null; if (f) selectFloor(floors.indexOf(f)); },
+  // labels: the floors to show together. The current one stays the base if it is among them.
+  reload: (labels) => { const f = labels && !(current && labels.has(current.label)) ? floors.find((x) => labels.has(x.label)) : current || floors[0]; current = null; if (f) selectFloor(floors.indexOf(f)); },
   selfCheck: window.SHC_PACKAGE && window.SHC_SELF_CHECK ? () => window.SHC_SELF_CHECK(debug, renderer) : null,
 });
 debug.review = review.api;
 
 // The other floors, drawn together with the shown one (shape review only: a
 // baked floor is too large for that). A floor that fails to load is reported.
-async function addOtherFloors(shown) {
+async function addOtherFloors(shown, labels) {
   for (const f of floors) {
-    if (f === shown) continue;
+    if (f === shown || !labels.has(f.label)) continue;
     const gltf = await parseGlb(await readFloor(f));
     const info = shapeInfo(gltf);
     if (!info) throw new Error(`${f.label} は形状確認用の glb ではありません`);
     model.add(gltf.scene);
-    review.addPart(info, gltf.scene);
+    review.addPart(info, gltf.scene, f.label);
   }
 }
 const readFloor = async (f) => f.buffer || (f.load ? f.load() : f.file.arrayBuffer());
@@ -497,6 +498,7 @@ function setFloorFiles(entries) {
   } else {
     floors = sortFloors(entries);
     current = null;
+    review.single();
     pick = floors[0];
   }
   debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
@@ -544,7 +546,10 @@ function refreshFloorUI() {
     b.setAttribute('aria-pressed', String(f === current));
     if (f === current) b.classList.add('gw-primary');
     b.disabled = !!switching;
-    b.addEventListener('click', () => selectFloor(i));
+    b.addEventListener('click', () => {
+      if (review.together) { review.single(); current = null; }
+      selectFloor(i);
+    });
     return b;
   }));
   paintPanel();
@@ -566,7 +571,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     debug.blockedUris = blockedUris.length;
     model = shape ? new THREE.Group().add(gltf.scene) : gltf.scene; // a group: other floors may join it
     scene.add(model);
-    if (shape && review.all) await addOtherFloors(switching);
+    if (shape && switching && review.together) await addOtherFloors(switching, review.together);
     model.updateMatrixWorld(true);
     prepareModel(model, !!shape);
     debug.usedExtensions = (gltf.parser?.json?.extensionsUsed || []).slice();
@@ -578,7 +583,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model));
     debug.start = { ...startPose };
     applyPose(startPose);
-    if (shape) review.attach(shape, gltf.scene);
+    if (shape) review.attach(shape, gltf.scene, switching?.label);
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
@@ -1031,6 +1036,6 @@ debug.sim = {
 };
 // Offline package: the floors come from the package itself (see skp-html-converter).
 if (window.SHC_PACKAGE) {
-  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, load: f.load })));
+  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, triangles: f.triangles, load: f.load })));
 }
 debug.ready = true;

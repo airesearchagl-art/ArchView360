@@ -54,6 +54,18 @@ test('clicking the model picks a member; walking keeps the 1.5 m eye height', as
   expect(await page.evaluate(() => window.__gw.eyeHeight())).toBeCloseTo(1.5, 2);
 });
 
+test('section faces are closed; all floors together; a floor button shows that floor alone', async ({ page }) => {
+  const errors = await open(page, ['shape_1F.glb', 'shape_2F.glb']);
+  await page.locator('#sr').getByRole('button', { name: '全階を表示' }).click();
+  await page.waitForFunction(() => window.__gw.loaded && !window.__gw.loading && window.__gw.review.state().levels.length === 2);
+  const cut = await page.evaluate(() => { const r = window.__gw.review; r.set({ section: [null, null, 5000] }); return r.caps()[2]; });
+  expect(cut.open).toEqual([]);
+  expect(cut.faces.find((f) => f.id === 'C-211').area).toBeCloseTo(400 * 400, -1);
+  await page.locator('#gw-floors button', { hasText: '1F' }).click();
+  await page.waitForFunction(() => window.__gw.loaded && !window.__gw.loading && window.__gw.review.state().levels.length === 1);
+  expect(errors).toEqual([]);
+});
+
 test('an unmarked glb after a marked one goes back to the baked mode', async ({ page }) => {
   await open(page, ['shape_1F.glb', 'shape_2F.glb']);
   await page.evaluate(() => { window.__gw.loaded = false; });
