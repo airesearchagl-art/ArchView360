@@ -67,8 +67,13 @@ function join(segments) {
   return { rings, loose };
 }
 
-// Drops points on a straight line (triangle diagonals of flat faces).
-function simplify(ring) {
+// Drops points on a straight line (triangle diagonals of flat faces). Points that
+// all but coincide are made one first: where the plane passes just beside a corner,
+// each of the two would take the other for the end of a straight line, and both go.
+function simplify(all) {
+  const ring = []; const same = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < 5e-6; // 0.005 mm
+  for (const p of all) if (!ring.length || !same(p, ring[ring.length - 1])) ring.push(p);
+  while (ring.length > 1 && same(ring[0], ring[ring.length - 1])) ring.pop();
   const out = ring.filter((p, i) => {
     const a = ring[(i + ring.length - 1) % ring.length]; const b = ring[(i + 1) % ring.length];
     const ux = p[0] - a[0]; const uy = p[1] - a[1]; const vx = b[0] - p[0]; const vy = b[1] - p[1];

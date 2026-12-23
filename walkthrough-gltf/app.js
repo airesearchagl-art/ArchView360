@@ -20,8 +20,10 @@
 // is not bundled.
 //
 // Shape review: a glb marked by skp-html-converter (scene.extras.shc) has no
-// baked light and opens in the shape review mode (shape-review.js). Every other
-// glb is handled as baked, as before.
+// baked light and opens in the shape review mode (shape-review.js). So does a
+// plain glb written by SketchUp itself (shape-standard.js reads it). Every other
+// glb is handled as baked, as before. The list 開き方 in the top bar overrides
+// this.
 //
 // This page does not touch the panorama viewer (index.html / script.js) or
 // project.json.
@@ -31,6 +33,7 @@ import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
 import { createShapeReview, shapeInfo } from './shape-review.js';
+import { NotReadable, isMarked, isSketchUp, parseLevels, peek, readStandard } from './shape-standard.js';
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -52,7 +55,7 @@ const CALIB_FRAMES = 10;   // VR: frames that set the eye height exactly (sessio
 const $ = (id) => document.getElementById(id);
 const canvas = $('gw-canvas');
 const ui = {
-  input: $('gw-input'), floors: $('gw-floors'), reset: $('gw-reset'), saveStart: $('gw-save-start'), vr: $('gw-vr'),
+  input: $('gw-input'), mode: $('gw-mode'), floors: $('gw-floors'), reset: $('gw-reset'), saveStart: $('gw-save-start'), vr: $('gw-vr'),
   drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'),
 };
 
@@ -61,6 +64,7 @@ const debug = {
   ready: false, loaded: false, loading: false, error: null, fileName: null, triangles: 0, meshes: 0,
   materials: 0, textures: 0, ktx2Textures: 0, unlitConverted: 0, start: null, xrSupported: null,
   usedExtensions: [], floors: [], currentFloor: null, floorStatus: null, floorIndex: null,
+  kind: null,
 };
 window.__gw = debug;
 
@@ -375,6 +379,16 @@ const review = createShapeReview({
   xrActive: () => xrActive(),
   // labels: the floors to show together. The current one stays the base if it is among them.
   reload: (labels) => { const f = labels && !(current && labels.has(current.label)) ? floors.find((x) => labels.has(x.label)) : current || floors[0]; current = null; if (f) selectFloor(floors.indexOf(f)); },
+  // What the panel offers for a plain glb.
+  standard: {
+    group(key) { grouping = key; for (const f of floors) f.std?.setGrouping(key); again(); },
+    // text: "1F=0, 2F=3500", '' for no division, null for the first guess. False when it cannot be read.
+    levels(text) {
+      const f = floors[0]; const list = text === null ? f.std.guess : parseLevels(text);
+      if (!f.from || !list) return false;
+      f.std.setLevels(list); divide(f.std, f.from); again(); return true;
+    },
+  },
   selfCheck: window.SHC_PACKAGE && window.SHC_SELF_CHECK ? () => window.SHC_SELF_CHECK(debug, renderer) : null,
 });
 debug.review = review.api;
@@ -384,7 +398,13 @@ debug.review = review.api;
 async function addOtherFloors(shown, labels) {
   for (const f of floors) {
     if (f === shown || !labels.has(f.label)) continue;
-    const gltf = await parseGlb(await readFloor(f));
+    const buf = await readFloor(f);
+    if (kindOf(buf) === 'standard') {
+      const { info, root } = await (await readPlain(f, buf)).build();
+      model.add(root); review.addPart(info, root, f.label);
+      continue;
+    }
+    const gltf = await parseGlb(buf);
     const info = shapeInfo(gltf);
     if (!info) throw new Error(`${f.label} は形状確認用の glb ではありません`);
     model.add(gltf.scene);
@@ -393,6 +413,35 @@ async function addOtherFloors(shown, labels) {
 }
 const readFloor = async (f) => f.buffer || (f.load ? f.load() : f.file.arrayBuffer());
 const parseGlb = (buf) => new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+
+// ---------------------------------------------------------------- plain glb (no baked light, no mark)
+// How a file is opened: 'shape' (marked), 'standard' (plain, also in the shape
+// review) or 'baked' (the walkthrough).
+function kindOf(buf) {
+  const json = peek(buf);
+  if (!json || ui.mode.value === 'baked') return 'baked';
+  if (isMarked(json)) return 'shape';
+  return ui.mode.value === 'shape' || isSketchUp(json) ? 'standard' : 'baked';
+}
+let grouping = null;       // the way of grouping chosen in the panel, for the other floors of these files
+async function readPlain(f, buf, whole = false) {
+  const std = await readStandard(buf, { name: f.name, parse: parseGlb });
+  if (grouping) std.setGrouping(grouping);
+  if (!whole) std.setLevels([]); // one file per floor: not divided any further
+  return std;
+}
+// A single plain glb holds the whole building. Its floors, told by height, take the
+// place of the file in the floor list: { std, from }, all with the one model in memory.
+function divide(std, from) {
+  const levels = std.levels;
+  floors = levels.length ? levels.map((l, i) => ({ label: l.label, order: i, name: from.name, size: from.size, triangles: l.triangles, std, from })) : [{ ...from, std, from }];
+  current = null;
+  // A light model starts with all its floors: where one floor ends is only a guess.
+  if (levels.length && std.triangles <= review.limits.triangles) review.preset(levels.map((l) => l.label)); else review.single();
+  debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
+  buildPanel();
+}
+function again() { const i = Math.max(0, floors.indexOf(current)); current = null; selectFloor(i); }
 
 // ---------------------------------------------------------------- pose helpers
 const _up = new THREE.Vector3(0, 1, 0);
@@ -490,15 +539,15 @@ function sortFloors(list) {
 function setFloorFiles(entries) {
   if (!entries.length) return;
   let pick;
-  if (entries.length === 1 && entries[0].order !== null && floors.length && floors.every((f) => f.order !== null)) {
+  if (entries.length === 1 && entries[0].order !== null && floors.length && floors.every((f) => f.order !== null && !f.from)) {
     const e = entries[0];
     floors = sortFloors(floors.filter((f) => f.label !== e.label).concat(e));
     if (current && current.label === e.label) current = null;
     pick = e;
   } else {
     floors = sortFloors(entries);
-    current = null;
-    review.single();
+    current = null; grouping = null;
+    review.single(); review.anew();
     pick = floors[0];
   }
   debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
@@ -523,8 +572,8 @@ async function selectFloor(i) {
   if (f === current && model) { if (startPose) applyPose(startPose); return; }
   switching = f; debug.loading = true; refreshFloorUI();
   try {
-    const buf = await readFloor(f);
-    current = (await loadArrayBuffer(buf, f.name, f.size, floors.length === 1)) ? f : null;
+    const buf = f.std ? null : await readFloor(f);
+    current = (await loadArrayBuffer(buf, f.name, f.size, floors.length === 1)) ? switching : null;
   } catch (err) {
     debug.error = String(err && err.message || err);
     showMessage(`読み込めませんでした: ${debug.error}`, true, 0);
@@ -540,6 +589,7 @@ async function selectFloor(i) {
 
 function refreshFloorUI() {
   ui.floors.hidden = floors.length < 2;
+  ui.mode.disabled = !!switching;
   ui.floors.replaceChildren(...floors.map((f, i) => {
     const b = document.createElement('button');
     b.type = 'button'; b.textContent = f.label; b.title = f.name;
@@ -556,9 +606,10 @@ function refreshFloorUI() {
 }
 
 // ---------------------------------------------------------------- loading
+// buf is null for a plain glb that is already read (switching.std).
 async function loadArrayBuffer(buf, name, size, useHash) {
   ui.drop.classList.add('gw-hidden');
-  const what = floors.length > 1 && switching ? `${switching.label}（${name}）` : name;
+  let what = floors.length > 1 && switching ? `${switching.label}（${name}）` : name;
   showMessage(`読み込み中: ${what}`, false, 0);
   debug.loaded = false; debug.error = null; debug.unlitConverted = 0;
   blockedUris.length = 0; debug.blockedUris = 0;
@@ -566,17 +617,30 @@ async function loadArrayBuffer(buf, name, size, useHash) {
   disposeModel();
   const blockedNote = () => (blockedUris.length ? `（glb の中の外部参照 ${blockedUris.length} 件は読み込んでいません）` : '');
   try {
-    const gltf = await parseGlb(buf);
-    const shape = shapeInfo(gltf);
+    let kind = buf ? kindOf(buf) : 'standard'; let std = switching.std; let note = '';
+    if (kind === 'standard' && !std) {
+      const whole = floors.length === 1 && switching.order === null;
+      try { std = await readPlain(switching, buf, whole); } catch (e) {
+        if (!(e instanceof NotReadable)) throw e;
+        kind = 'baked'; note = `（形状確認では開けません：${e.message}）`; // compressed and the like: as before
+      }
+      if (std && whole) { divide(std, switching); [switching] = floors; refreshFloorUI(); if (floors.length > 1) what = `${name}（${floors.length}つの階に分けました）`; }
+    }
+    // A plain glb: the floors wanted are built in one go, from the model in memory.
+    const plain = kind === 'standard' ? await std.build(switching.std && std.levels.length ? review.together || new Set([switching.label]) : null) : null;
+    const gltf = plain ? { scene: plain.root } : await parseGlb(buf);
+    const shape = plain ? plain.info : kind === 'baked' ? null : shapeInfo(gltf);
+    if (plain) plain.info.standard.divisible = !!switching.from;
+    debug.kind = shape ? kind : 'baked';
     debug.blockedUris = blockedUris.length;
     model = shape ? new THREE.Group().add(gltf.scene) : gltf.scene; // a group: other floors may join it
     scene.add(model);
-    if (shape && switching && review.together) await addOtherFloors(switching, review.together);
+    if (shape && switching && !switching.std && review.together) await addOtherFloors(switching, review.together);
     model.updateMatrixWorld(true);
     prepareModel(model, !!shape);
-    debug.usedExtensions = (gltf.parser?.json?.extensionsUsed || []).slice();
+    debug.usedExtensions = (plain ? std.usedExtensions : gltf.parser?.json?.extensionsUsed || []).slice();
     debug.fileName = name;
-    modelKey = `gw-start:${name}:${size}`;
+    modelKey = `gw-start:${name}:${size}${switching.std && floors.length > 1 ? `:${switching.label}` : ''}`;
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
     const fromUrl = useHash ? startFromHash() : null;
@@ -587,6 +651,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
+    else if (note) showMessage(`読み込みました: ${what}${note}`, true, 8000);
     else showMessage(`読み込みました: ${what}`);
     return true;
   } catch (err) {
@@ -600,6 +665,10 @@ async function loadArrayBuffer(buf, name, size, useHash) {
   }
 }
 
+ui.mode.addEventListener('change', () => { // open the same files again, the other way
+  const files = [...new Set(floors.map((f) => f.from || f))].map(({ std, from, ...f }) => f);
+  floors = []; setFloorFiles(files);
+});
 ui.input.addEventListener('change', () => { setFiles(ui.input.files); ui.input.value = ''; });
 window.addEventListener('dragover', (e) => { e.preventDefault(); ui.drop.classList.add('gw-over'); });
 window.addEventListener('dragleave', () => ui.drop.classList.remove('gw-over'));
@@ -1036,6 +1105,7 @@ debug.sim = {
 };
 // Offline package: the floors come from the package itself (see skp-html-converter).
 if (window.SHC_PACKAGE) {
+  ui.mode.hidden = true;
   setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, triangles: f.triangles, load: f.load })));
 }
 debug.ready = true;

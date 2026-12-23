@@ -3,7 +3,8 @@
 // A glb without baked lighting, made by skp-html-converter, carries
 // scene.extras.shc (format "shc-model/1": members, levels, reference points,
 // spaces, changes). Only such a glb enters this mode; every other glb keeps the
-// baked walkthrough exactly as before.
+// baked walkthrough exactly as before. A plain glb, such as SketchUp's own export,
+// is brought into the same form by shape-standard.js (info.standard is set then).
 //
 // The host (app.js) still does the loading, the floor list, blocking of
 // external uris, walking and VR. This file adds what a shape check needs: view
@@ -90,7 +91,7 @@ export function createShapeReview(host) {
   let on = false;
   let walking = false;
   let parts = [];                    // [{ info, root }] one per shown level
-  let selected = null;               // { part, index } or { space }
+  let selected = null;               // { part, index, group? } or { space }; group: the node of a surrounding group (plain glb)
   let panel = null;
   const materials = new Map();
   // Kept while switching floors.
@@ -169,7 +170,7 @@ export function createShapeReview(host) {
     return { at, ...r, lines: outlines(r.faces) };
   }
   function capColor(f) {
-    if (selected && selected.part === f.owner && selected.index === f.member) return PICK;
+    if (inSelection(f.owner, f.member)) return PICK;
     const m = f.owner.info.members[f.member];
     if (view.changes && m.change) return CHANGE[m.change[0]];
     return f.see ? CUT.see : CUT.solid;
@@ -279,6 +280,21 @@ export function createShapeReview(host) {
     }
     return g.children.slice();
   }
+  // The members inside the selected group, or the selected one alone.
+  const inSelection = (part, index) => selected && selected.part === part && (selected.index === index
+    || (selected.group !== undefined && part.info.members[index].trail.some((t) => t.node === selected.group)));
+  function groupMeshes(part, mat) { // one mesh per mesh, however many members
+    const out = [];
+    for (const o of meshesOf(part)) {
+      const list = o.userData.ranges.filter(([i]) => inSelection(part, i)); if (!list.length) continue;
+      const src = o.geometry.index.array; const idx = new Uint32Array(list.reduce((s, r) => s + r[2], 0)); let n = 0;
+      for (const [, start, count] of list) { idx.set(src.subarray(start, start + count), n); n += count; }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', o.geometry.attributes.position); geo.setAttribute('normal', o.geometry.attributes.normal); geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      const m = new THREE.Mesh(geo, mat); m.userData.borrowed = true; m.frustumCulled = false; o.updateWorldMatrix(true, false); m.applyMatrix4(o.matrixWorld); out.push(m);
+    }
+    return out;
+  }
   const overlay = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
 
@@ -327,7 +343,8 @@ export function createShapeReview(host) {
       }
       if (view.spaces) p.info.spaces.forEach((s, n) => extra.add(...spaceMeshes(s, n)));
     }
-    if (selected && selected.part) extra.add(...memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
+    if (selected && selected.group !== undefined) extra.add(...groupMeshes(selected.part, overlay(PICK, 0.65)));
+    else if (selected && selected.part) extra.add(...memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
     cuts = [null, null, null]; // the shown categories may have changed
     applySection();
   }
@@ -477,8 +494,11 @@ export function createShapeReview(host) {
     const list = host.floors().filter((f) => labels.has(f.label));
     return { floors: list.length, bytes: list.reduce((s, f) => s + (f.size || 0), 0), triangles: list.every((f) => f.triangles !== undefined) ? list.reduce((s, f) => s + f.triangles, 0) : null };
   };
-  const heavy = (w) => w.bytes > HEAVY.bytes || (w.triangles || 0) > HEAVY.triangles;
-  const weight = (w) => `${w.triangles === null ? '' : `三角形 ${w.triangles.toLocaleString('ja-JP')}・`}${w.bytes < 1e5 ? `${Math.ceil(w.bytes / 1e3)}KB` : `${(w.bytes / 1e6).toFixed(1)}MB`}`;
+  // A plain glb: one file in memory whatever is shown, and no baseline for the weight of a floor but its triangles.
+  const plain = () => !!(parts[0] && parts[0].info.standard);
+  const heavy = (w) => (!plain() && w.bytes > HEAVY.bytes) || (w.triangles || 0) > HEAVY.triangles;
+  const size = (b) => (b < 1e5 ? `${Math.ceil(b / 1e3)}KB` : `${(b / 1e6).toFixed(1)}MB`);
+  const weight = (w) => [w.triangles === null ? '' : `三角形 ${w.triangles.toLocaleString('ja-JP')}`, plain() && w.triangles !== null ? '' : size(w.bytes)].filter(Boolean).join('・');
   // Shows these floors together (labels), or only the current one (null).
   function showFloors(labels) {
     const now = labels && labels.size > 1 ? new Set(labels) : null;
@@ -486,10 +506,12 @@ export function createShapeReview(host) {
     if (String(now && [...now].sort()) === String(together && [...together].sort())) { refresh(); return; }
     together = now; refit = true; host.reload(now);
   }
+  // A plain glb comes as one part, whatever floors it shows.
+  const shownFloors = () => (parts.length === 1 && together ? [...together] : parts.map((p) => p.label));
   function floorRows() {
     const all = host.floors();
     if (all.length < 2) return [];
-    const labels = parts.map((p) => p.label);
+    const labels = shownFloors();
     const want = picked || new Set(labels);
     const w = weigh(want); const waiting = heavy(w) && [...want].some((l) => !labels.includes(l));
     const tick = (l, v) => { const s = new Set(want); if (v) s.add(l); else s.delete(l); if (!s.size) return refresh(); if (heavy(weigh(s))) { picked = s; return refresh(); } return showFloors(s); };
@@ -513,6 +535,7 @@ export function createShapeReview(host) {
         ...row('高さ', `${mm(s.z_mm[0])}〜${mm(s.z_mm[1])}`), ...Object.entries(s.attrs || {}).flatMap(([k, v]) => row(k, v)))];
     }
     const m = selected.part.info.members[selected.index];
+    if (plain()) return plainDetails(m, row);
     const [a, b] = m.bbox_mm;
     const A = { spec: '仕様', finish: '仕上' };
     return [el('dl', {}, ...row('ID', m.id), ...(m.name ? row('名前', m.name) : []), ...row('部位', m.category), ...row('階', m.level),
@@ -520,6 +543,38 @@ export function createShapeReview(host) {
       ...row('外形mm', `${[0, 1, 2].map((i) => mm(b[i] - a[i])).join(' × ')}（X×Y×Z）`),
       ...row('位置mm', `X ${mm(a[0])}　Y ${mm(a[1])}　Z ${mm(a[2])}`), ...(m.open ? row('切り口', '形が閉じていないので、断面でふさげない所があります') : []), ...(m.change ? row('変更', m.change.join('・')) : []))];
   }
+
+  // ---- a plain glb: names instead of IDs, the nesting, and what was guessed
+  function plainDetails(m, row) {
+    const last = m.trail.length - 1; const group = selected.group === undefined ? -1 : m.trail.findIndex((t) => t.node === selected.group);
+    const inside = group < 0 ? [m] : selected.part.info.members.filter((x, i) => inSelection(selected.part, i));
+    const [a, b] = [0, 1].map((k) => [0, 1, 2].map((i) => inside.reduce((v, x) => (k ? Math.max : Math.min)(v, x.bbox_mm[k][i]), k ? -Infinity : Infinity)));
+    return [
+      ...(last > 0 ? [el('div', { className: 'sr-row', 'aria-label': '入れ子（外側から）' }, ...m.trail.flatMap((t, i) => [...(i ? ['›'] : []),
+        el('button', { type: 'button', 'aria-pressed': String(i === (group < 0 ? last : group)), on: { click: () => select({ part: selected.part, index: selected.index, ...(i < last ? { group: t.node } : {}) }) } }, t.name)]))] : []),
+      el('dl', {}, ...row('名前', group < 0 ? m.id : m.trail[group].name), ...(group < 0 ? [...row('部位', m.category), ...(m.level ? row('階', m.level) : []), ...Object.entries(m.attrs).flatMap(([k, v]) => row(k, v))] : row('中の部材', inside.length)),
+        ...row('外形mm', `${[0, 1, 2].map((i) => mm(b[i] - a[i])).join(' × ')}（X×Y×Z）`), ...row('位置mm', `X ${mm(a[0])}　Y ${mm(a[1])}　Z ${mm(a[2])}`),
+        ...(inside.some((x) => x.open) ? row('切り口', '形が閉じていないので、断面でふさげない所があります') : []))];
+  }
+  function plainFloors(s) {
+    if (!s.divisible) return [];
+    const box = el('input', { type: 'text', value: s.levels, placeholder: '1F=0, 2F=4000', 'aria-label': '階の高さ', 'data-k': 'levels' });
+    const apply = (text) => { if (!host.standard.levels(text)) host.message('「1F=0, 2F=4000」の形で入れてください（単位はmm）。'); };
+    box.addEventListener('keydown', (e) => { if (e.key === 'Enter') apply(box.value); });
+    return [el('h2', {}, '階の分け方（床の高さ mm）'), el('div', { className: 'sr-num' }, s.levels ? '広い水平な面から推定しました。違うときは直してください。' : '階に分けていません。高さを入れると分けられます。'),
+      box, el('div', { className: 'sr-row', style: 'margin-top:4px' }, el('button', { type: 'button', on: { click: () => apply(box.value) } }, 'この高さで分ける'),
+        el('button', { type: 'button', on: { click: () => apply(null) } }, '推定に戻す'), el('button', { type: 'button', on: { click: () => apply('') } }, '分けない')),
+      ...(s.spanning ? [el('div', { className: 'sr-num' }, `いくつかの階にまたがる部材：${s.spanning}（通る階のすべてに出ます）`)] : [])];
+  }
+  function plainGroups(s) {
+    const all = categories().map(([c]) => c);
+    return [el('div', { className: 'sr-row' }, el('span', { className: 'sr-num' }, '分け方'),
+      el('select', { 'aria-label': '部位の分け方', 'data-k': 'group', on: { change: (e) => { view.hidden.clear(); host.standard.group(e.target.value); } } }, ...s.ways.map((w) => el('option', { value: w.key, selected: w.key === s.grouping }, w.label)))),
+    el('div', { className: 'sr-row' }, el('button', { type: 'button', on: { click: () => { view.hidden.clear(); refresh(); } } }, 'すべて表示'), el('button', { type: 'button', on: { click: () => { view.hidden = new Set(all); refresh(); } } }, 'すべて隠す'))];
+  }
+  const plainFile = (s) => [el('h2', {}, '開いたファイル'),
+    el('dl', {}, el('dt', {}, '名前'), el('dd', {}, s.file), el('dt', {}, '作ったソフト'), el('dd', {}, s.generator || '記録なし'), el('dt', {}, '全体の大きさ'), el('dd', {}, `${s.size_m.map((v) => v.toFixed(2)).join(' × ')} m（X×Y×Z）`)),
+    el('div', { className: 'sr-num' }, `部位と階は、グループの名前と高さからの推定です。タグと属性は、この形式のファイルには入っていません。${s.lines ? '線だけの図形は出していません。' : ''}${s.noOutline ? '三角形が多いので、輪郭線を省きました。' : ''}`)];
 
   function refresh() {
     if (!on) return;
@@ -543,7 +598,9 @@ export function createShapeReview(host) {
         el('button', { type: 'button', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く')),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
       ...floorRows(),
+      ...(plain() ? plainFloors(info.standard) : []),
       el('h2', {}, `部位（${members.length}部材）`),
+      ...(plain() ? plainGroups(info.standard) : []),
       ...categories().map(([c, n]) => check(c, !view.hidden.has(c), (v) => { if (v) view.hidden.delete(c); else view.hidden.add(c); }, el('span', { className: 'sr-num', style: 'flex:none' }, String(n)))),
       el('h2', {}, '断面（mm）'),
       ...['X', 'Y', 'Z'].map((ax, i) => {
@@ -560,11 +617,11 @@ export function createShapeReview(host) {
         ...(view.spaces ? [el('ul', {}, ...parts.flatMap((p) => p.info.spaces).map((s) => el('li', {}, el('button', { type: 'button', 'aria-pressed': String(!!selected && selected.space === s), on: { click: () => select({ space: s }) } }, `${s.id}　${s.name}`))))] : [])] : []),
       ...(info.previous_version ? [el('h2', {}, `前の版との違い（この表示で${changed.length}件）`), check('色分けする', view.changes, (v) => { view.changes = v; }),
         ...[...new Set(changed)].map((k) => el('div', { className: 'sr-row' }, el('span', { className: 'sr-key', style: `background:#${CHANGE[k].toString(16).padStart(6, '0')}` }), `${k} ${changed.filter((c) => c === k).length}`))] : []),
-      el('h2', {}, 'IDで探す'),
-      el('input', { type: 'text', placeholder: '例：C-111', 'aria-label': '部材のID', 'data-k': 'id', on: { keydown: (e) => { if (e.key !== 'Enter') return; const f = find(e.target.value); if (f) select(f); else host.message('この表示の中に、そのIDはありません。'); } } }),
-      el('h2', {}, 'この版'),
+      el('h2', {}, plain() ? '名前で探す' : 'IDで探す'),
+      el('input', { type: 'text', placeholder: plain() ? '例：柱' : '例：C-111', 'aria-label': plain() ? '部材の名前' : '部材のID', 'data-k': 'id', on: { keydown: (e) => { if (e.key !== 'Enter') return; const f = find(e.target.value); if (f) select(f); else host.message(`この表示の中に、その${plain() ? '名前' : 'ID'}はありません。`); } } }),
+      ...(plain() ? plainFile(info.standard) : [el('h2', {}, 'この版'),
       el('dl', {}, el('dt', {}, '版'), el('dd', {}, info.version), el('dt', {}, '元のSKP'), el('dd', {}, `${info.source_sha256.slice(0, 12)}…（SHA-256）`),
-        ...(info.previous_version ? [el('dt', {}, '前の版'), el('dd', {}, info.previous_version)] : [])),
+        ...(info.previous_version ? [el('dt', {}, '前の版'), el('dd', {}, info.previous_version)] : []))]),
       ...(host.selfCheck ? [el('button', { type: 'button', on: { click: host.selfCheck } }, '自己点検（結果を保存）')] : []),
     );
     paintCut();
@@ -579,12 +636,16 @@ export function createShapeReview(host) {
     get walking() { return walking; },
     get together() { return together; },
     single() { picked = null; together = null; refit = true; }, // a floor button: that floor alone
+    preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
+    anew() { fresh = true; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; }, // other files are opened
+    limits: HEAVY,
     resize: place,
     // for tests and the self check
     api: {
-      state: () => ({ on, walking, levels: parts.map((p) => p.info.level), members: parts.flatMap((p) => p.info.members.map((m) => m.id)), hidden: [...view.hidden], section: view.section.slice(),
+      state: () => ({ on, walking, levels: plain() ? shownFloors() : parts.map((p) => p.info.level), members: parts.flatMap((p) => p.info.members.map((m) => m.id)), hidden: [...view.hidden], section: view.section.slice(),
         visible: parts.flatMap((p) => { const s = new Set(); for (const o of meshesOf(p)) if (o.visible) for (const r of o.userData.ranges) s.add(p.info.members[r[0]].id); return [...s]; }),
         selected: selected && (selected.space ? selected.space.id : selected.part.info.members[selected.index].id), overlays: extra.children.length }),
+      members: () => parts.flatMap((p) => p.info.members),
       // the cut faces, in mm: area by member, and the members that do not close
       caps: () => cuts.map((k) => k && { at: k.at, open: [...new Set(k.open.map((o) => o.owner.info.members[o.member].id))], lines: k.lines.length / 2,
         faces: k.faces.map((f) => ({ id: f.owner.info.members[f.member].id, see: f.see, area: (f.area - f.holes.reduce((s, h) => s + Math.abs(h.reduce((t, a, i) => { const b = h[(i + 1) % h.length]; return t + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2, 0)) * 1e6, box: f.box.map((x) => x * 1000), holes: f.holes.length,
