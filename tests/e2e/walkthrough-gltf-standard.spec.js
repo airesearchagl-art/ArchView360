@@ -89,6 +89,25 @@ test('picking a part, then the group around it; section faces are closed', async
   expect(cut.faces.filter((f) => f.id.startsWith('柱')).map((f) => Math.round(f.area / 100))).toEqual([900, 900, 900, 900]);
 });
 
+test('a picked group lights up only what is shown of it', async ({ page }) => {
+  const errors = await start(page);
+  await open(page, file('house.glb'));
+  await page.getByLabel('部位の分け方').selectOption('material');
+  await settled(page);
+  await page.evaluate(() => window.__gw.review.ray([3500, -5000, 1400], [3500, 0, 1400]));
+  await page.locator('#sr').getByRole('button', { name: '窓', exact: true }).click();
+  const lit = () => page.evaluate(() => window.__gw.review.boxes().length);
+  expect(await lit()).toBe(2);
+  await page.locator('#sr label', { hasText: 'ガラス' }).locator('input').uncheck();
+  expect(await lit()).toBe(1);
+  await expect(page.locator('#sr [data-off]')).toContainText('部位「ガラス」を隠しているので、その部材は');
+  await page.getByRole('button', { name: 'すべて隠す' }).click();
+  expect(await lit()).toBe(0);
+  await page.getByRole('button', { name: 'すべて表示' }).click();
+  expect(await lit()).toBe(2);
+  expect(errors).toEqual([]);
+});
+
 test('開き方: the baked walkthrough stays the default for other files and can be chosen for any', async ({ page }) => {
   await start(page);
   await open(page, FX('tiny-room.glb'));

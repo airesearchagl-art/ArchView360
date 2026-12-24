@@ -46,6 +46,27 @@ test('category on/off, section, picking by ID, floor switching', async ({ page }
   expect(await page.evaluate(() => window.__gw.review.state().levels)).toEqual(['2F']);
 });
 
+test('a member whose category is switched off is not lit up, and the panel says so', async ({ page }) => {
+  const errors = await open(page, ['shape_1F.glb']);
+  const box = page.locator('#sr label', { hasText: '躯体' }).locator('input'); const note = page.locator('#sr [data-off]');
+  const search = async () => { await page.getByLabel('部材のID').fill('C-111'); await page.keyboard.press('Enter'); };
+  const lit = () => page.evaluate(() => { const r = window.__gw.review; return [r.state().selected, r.state().visible.includes('C-111'), r.boxes().length]; });
+  await page.getByLabel('部材のID').click(); await search();
+  expect(await lit()).toEqual(['C-111', true, 1]);
+  await expect(note).toHaveCount(0);
+  await box.uncheck();
+  expect(await lit()).toEqual(['C-111', false, 0]);
+  await expect(note).toContainText('部位「躯体」を隠しているので');
+  await search(); // found, but still not drawn
+  expect(await lit()).toEqual(['C-111', false, 0]);
+  await expect(note).toBeVisible();
+  await page.locator('#sr').getByRole('button', { name: '「躯体」を表示' }).click();
+  expect(await lit()).toEqual(['C-111', true, 1]);
+  await expect(box).toBeChecked();
+  await expect(note).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test('clicking the model picks a member; walking keeps the 1.5 m eye height', async ({ page }) => {
   await open(page, ['shape_1F.glb']);
   const size = page.viewportSize();

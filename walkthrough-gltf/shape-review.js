@@ -298,7 +298,7 @@ export function createShapeReview(host) {
   function groupMeshes(part, mat) { // one mesh per mesh, however many members
     const out = [];
     for (const o of meshesOf(part)) {
-      const list = !drawn(o) ? [] : o.userData.ranges.filter(([i]) => inSelection(part, i)); if (!list.length) continue;
+      const list = !drawn(o) || !shown(o.userData.category) ? [] : o.userData.ranges.filter(([i]) => inSelection(part, i)); if (!list.length) continue;
       const src = o.geometry.index.array; const idx = new Uint32Array(list.reduce((s, r) => s + r[2], 0)); let n = 0;
       for (const [, start, count] of list) { idx.set(src.subarray(start, start + count), n); n += count; }
       const geo = new THREE.BufferGeometry();
@@ -334,6 +334,7 @@ export function createShapeReview(host) {
     return out;
   }
 
+  const lay = (list) => { for (const o of list) extra.add(o); }; // often none: what is hidden has no meshes
   function rebuild() {
     clear(extra);
     for (const p of parts) {
@@ -343,7 +344,7 @@ export function createShapeReview(host) {
       });
       if (view.changes) {
         p.info.members.forEach((m, i) => {
-          if (m.change && !view.hidden.has(m.category) && seenIn(m, at)) extra.add(...memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
+          if (m.change && !view.hidden.has(m.category) && seenIn(m, at)) lay(memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
         });
         for (const r of p.info.removed) {
           const [a, b] = r.bbox_mm.map((q) => toWorld(q));
@@ -353,10 +354,10 @@ export function createShapeReview(host) {
           extra.add(h);
         }
       }
-      if (view.spaces) p.info.spaces.forEach((s, n) => extra.add(...spaceMeshes(s, n)));
+      if (view.spaces) p.info.spaces.forEach((s, n) => lay(spaceMeshes(s, n)));
     }
-    if (selected && selected.group !== undefined) extra.add(...groupMeshes(selected.part, overlay(PICK, 0.65)));
-    else if (selected && selected.part) extra.add(...memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
+    if (selected && selected.group !== undefined) lay(groupMeshes(selected.part, overlay(PICK, 0.65)));
+    else if (selected && selected.part && shown(selected.part.info.members[selected.index].category)) lay(memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
     cuts = [null, null, null]; // the shown categories may have changed
     applySection();
   }
@@ -620,6 +621,16 @@ export function createShapeReview(host) {
   }
   const check = (label, checked, change, ...more) => el('label', {}, el('input', { type: 'checkbox', checked, on: { change: (e) => { change(e.target.checked); refresh(); } } }), el('span', {}, label), ...more);
 
+  // What is selected stays selected when its category is switched off (and can be found by its ID),
+  // but it is not drawn: say so, instead of lighting up something that is not there.
+  function hiddenNote() {
+    if (!selected || !selected.part) return [];
+    const off = [...new Set(selected.part.info.members.filter((m, i) => inSelection(selected.part, i) && !shown(m.category)).map((m) => m.category))];
+    if (!off.length) return [];
+    const names = off.map((c) => `「${c}」`).join('');
+    return [el('p', { className: 'sr-warn', 'data-off': off.join(' ') }, `部位${names}を隠しているので、${selected.group === undefined ? '' : 'その部材は'}モデルに出ていません。`),
+      el('div', { className: 'sr-row' }, el('button', { type: 'button', on: { click: () => { for (const c of off) view.hidden.delete(c); refresh(); } } }, `${names}を表示`))];
+  }
   function details() {
     if (!selected) return [el('div', { className: 'sr-num' }, 'モデルを押すと、部材の情報が出ます。')];
     const row = (k, v) => [el('dt', {}, k), el('dd', {}, String(v))];
@@ -688,7 +699,7 @@ export function createShapeReview(host) {
     panel.replaceChildren(
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),
       ...(closed.length ? [el('p', { className: 'sr-warn', 'data-closed': closed.join(' ') }, `シーン「${scenes()[sceneNow].name}」に出る${closed.join('・')}は、まだ開いていません。ファイルを開いてから、シーンをもう一度押すと出ます。`)] : []),
-      el('h2', {}, '選んだもの'), ...details(),
+      el('h2', {}, '選んだもの'), ...hiddenNote(), ...details(),
       el('h2', {}, '見る向き'),
       el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t)),
         el('button', { type: 'button', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く')),
