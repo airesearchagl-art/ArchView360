@@ -488,6 +488,11 @@ export function createShapeReview(host) {
 
   // ---- the scenes of the SketchUp model
   const scenes = () => (parts[0] && parts[0].info.scenes) || [];
+  // Floors that the pressed scene shows and that are not opened (on Quest the files are opened one at a time).
+  function closedFloors() {
+    const s = scenes()[sceneNow]; const have = new Set(host.floors().map((f) => f.label));
+    return (s && s.shows ? s.levels : []).filter((l) => !have.has(l) && !parts.some((p) => p.info.level === l));
+  }
   const base = () => new Set(seenReference); // also those of a floor that is not loaded now: it may join
   // A scene puts everything back as it was saved, like in SketchUp: what is visible and the view.
   // What it does not save stays as it is. -1: as exported.
@@ -500,7 +505,7 @@ export function createShapeReview(host) {
     refresh();
     // The floors that the scene shows, all together: a scene is of the whole building.
     const have = new Set(host.floors().map((f) => f.label));
-    const closed = (s && s.shows ? s.levels : []).filter((l) => !have.has(l) && !parts.some((p) => p.info.level === l)); // files are opened one at a time on Quest
+    const closed = closedFloors(); // the panel keeps saying it: this message gives way to that of the next load
     if (closed.length) host.message(`このシーンに出る階のうち、${closed.join('・')}はまだ開いていません。`);
     const want = new Set((s && s.shows ? s.levels : []).filter((l) => have.has(l)));
     if (!want.size || have.size < 2) return;
@@ -673,7 +678,7 @@ export function createShapeReview(host) {
     const focus = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.k : null;
     panel.hidden = false;
     document.body.classList.add('sr-on');
-    const info = parts[0].info;
+    const info = parts[0].info; const closed = closedFloors();
     drawScenes(host.sceneBar, scenes(), sceneNow, goScene);
     const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference && seenIn(m, at)));
     const b = bounds();
@@ -682,6 +687,7 @@ export function createShapeReview(host) {
     const views = [['全体', [1, 0.75, 1]], ['上', [0, 1, 0]], ['南', [0, 0, 1]], ['北', [0, 0, -1]], ['東', [1, 0, 0]], ['西', [-1, 0, 0]]];
     panel.replaceChildren(
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),
+      ...(closed.length ? [el('p', { className: 'sr-warn', 'data-closed': closed.join(' ') }, `シーン「${scenes()[sceneNow].name}」に出る${closed.join('・')}は、まだ開いていません。ファイルを開いてから、シーンをもう一度押すと出ます。`)] : []),
       el('h2', {}, '選んだもの'), ...details(),
       el('h2', {}, '見る向き'),
       el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t)),

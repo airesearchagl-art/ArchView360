@@ -240,6 +240,20 @@ test.describe('the scenes of the SketchUp model', () => {
     expect(errors).toEqual([]);
   });
 
+  test('floors that are not opened are named as long as the scene is chosen', async ({ page }) => {
+    await open(page, []);
+    const scenes = lib.SCENES.map((s, i) => (i ? s : { ...s, levels: ['1F', '2F', '3F'] }));
+    await give(page, [file('1F', { scenes }), file('2F', { scenes })]);
+    const note = page.locator('#sr [data-closed]');
+    await expect(note).toHaveCount(0);
+    await press(page, '外観');
+    await expect.poll(() => page.evaluate(() => window.__gw.review.state().levels.length)).toBe(2);
+    await expect(page.locator('#gw-msg')).toContainText('読み込みました'); // the short message is gone by now
+    await expect(note).toContainText('3Fは、まだ開いていません');
+    await press(page, '1階 B案 平面');
+    await expect(note).toHaveCount(0);
+  });
+
   for (const width of [1440, 1000, 720, 480]) {
     test(`${width} px wide: VR and the scenes can be pressed`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
