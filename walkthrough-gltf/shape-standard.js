@@ -47,6 +47,29 @@ function readJson(buffer) {
   if (20 + n > buffer.byteLength) return null;
   try { return JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, n))); } catch { return null; }
 }
+// The same for a file that is not opened yet, without reading the rest of it.
+export async function peekFile(file) {
+  const v = new DataView(await file.slice(0, 20).arrayBuffer());
+  if (v.byteLength < 20 || v.getUint32(0, true) !== 0x46546c67) return null;
+  const end = 20 + v.getUint32(12, true);
+  return end > file.size ? null : readJson(await file.slice(0, end).arrayBuffer());
+}
+// Triangles that will be drawn: a mesh counts once for every node that places it, so
+// this can be many times what the size of the file suggests. undefined when not told.
+export function placedTriangles(json) {
+  if (!json) return undefined;
+  const own = (json.meshes || []).map((m) => m.primitives.reduce((s, p) => {
+    const n = json.accessors[p.indices ?? p.attributes.POSITION].count; const mode = p.mode ?? 4;
+    return s + (mode === 4 ? Math.floor(n / 3) : mode > 4 ? Math.max(0, n - 2) : 0);
+  }, 0));
+  let sum = 0; const seen = new Set(); const todo = [...(sceneOf(json).nodes || [])];
+  while (todo.length) {
+    const i = todo.pop(); if (seen.has(i)) continue; seen.add(i);
+    const node = json.nodes[i]; if (node.mesh !== undefined) sum += own[node.mesh];
+    for (const c of node.children || []) todo.push(c);
+  }
+  return sum;
+}
 const sceneOf = (json) => (json.scenes || [])[json.scene || 0] || {};
 export const isMarked = (json) => !!(json && sceneOf(json).extras && sceneOf(json).extras.shc);
 // Written by SketchUp itself (or by an exporter made for it), as the file says.

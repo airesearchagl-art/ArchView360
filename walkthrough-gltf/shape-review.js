@@ -500,11 +500,12 @@ export function createShapeReview(host) {
   // ---- several floors together (an atrium, a stair well)
   const weigh = (labels) => {
     const list = host.floors().filter((f) => labels.has(f.label));
-    return { floors: list.length, bytes: list.reduce((s, f) => s + (f.size || 0), 0), triangles: list.every((f) => f.triangles !== undefined) ? list.reduce((s, f) => s + f.triangles, 0) : null };
+    const known = list.reduce((s, f) => s + (f.triangles || 0), 0); // at least this many
+    return { floors: list.length, bytes: list.reduce((s, f) => s + (f.size || 0), 0), known, triangles: list.every((f) => f.triangles !== undefined) ? known : null };
   };
   // A plain glb: one file in memory whatever is shown, and no baseline for the weight of a floor but its triangles.
   const plain = () => !!(parts[0] && parts[0].info.standard);
-  const heavy = (w) => (!plain() && w.bytes > HEAVY.bytes) || (w.triangles || 0) > HEAVY.triangles;
+  const heavy = (w) => (!plain() && w.bytes > HEAVY.bytes) || w.known > HEAVY.triangles;
   const size = (b) => (b < 1e5 ? `${Math.ceil(b / 1e3)}KB` : `${(b / 1e6).toFixed(1)}MB`);
   const weight = (w) => [w.triangles === null ? '' : `三角形 ${w.triangles.toLocaleString('ja-JP')}`, plain() && w.triangles !== null ? '' : size(w.bytes)].filter(Boolean).join('・');
   // Shows these floors together (labels), or only the current one (null).

@@ -33,7 +33,7 @@ import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
 import { createShapeReview, shapeInfo } from './shape-review.js';
-import { NotReadable, isMarked, isSketchUp, parseLevels, peek, readStandard } from './shape-standard.js';
+import { NotReadable, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -412,6 +412,14 @@ async function addOtherFloors(shown, labels) {
   }
 }
 const readFloor = async (f) => f.buffer || (f.load ? f.load() : f.file.arrayBuffer());
+// How many triangles each floor will draw, told by the head of its file: the shape
+// review asks before it shows many of them together. Not used by the baked mode.
+async function weighFloors() {
+  for (const f of floors) {
+    if (f.triangles !== undefined || !f.file) continue;
+    try { f.triangles = placedTriangles(await peekFile(f.file)); } catch { /* a broken file: said when it is opened */ }
+  }
+}
 const parseGlb = (buf) => new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
 
 // ---------------------------------------------------------------- plain glb (no baked light, no mark)
@@ -543,6 +551,7 @@ function setFloorFiles(entries) {
     const e = entries[0];
     floors = sortFloors(floors.filter((f) => f.label !== e.label).concat(e));
     if (current && current.label === e.label) current = null;
+    if (review.together) review.single(); // that floor alone: the others join it only when asked for
     pick = e;
   } else {
     floors = sortFloors(entries);
@@ -647,6 +656,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model));
     debug.start = { ...startPose };
     applyPose(startPose);
+    if (shape && floors.length > 1) await weighFloors();
     if (shape) review.attach(shape, gltf.scene, switching?.label);
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;

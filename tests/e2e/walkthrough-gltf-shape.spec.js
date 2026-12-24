@@ -122,3 +122,26 @@ test.describe('one shape placed many times', () => {
     expect(errors).toEqual([]);
   });
 });
+
+// Files dropped on the page: the triangles are counted before a floor is opened.
+test('all floors: asked first when they draw too many triangles, however small the files', async ({ page }) => {
+  const { sharedGlb } = await import('../fixtures/make-shared-glb.mjs');
+  const floor = (n, places) => ({ name: `chairs_${n}F.glb`, mimeType: 'model/gltf-binary', buffer: sharedGlb({ extra: places }) });
+  const show = async (places) => {
+    await page.evaluate(() => { window.__gw.loaded = false; });
+    await page.setInputFiles('#gw-input', [floor(1, 0), floor(2, places)]);
+    await page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
+    await page.locator('#sr').getByRole('button', { name: '全階を表示' }).click();
+  };
+  const levels = () => page.evaluate(() => window.__gw.review.state().levels.length);
+  const errors = await open(page, []);
+  await show(0);
+  await expect.poll(levels).toBe(2);
+  await expect(page.locator('#sr')).not.toContainText('大きいので');
+  await show(100000); // 12 triangles each: 1.2 million, on a floor that is not opened
+  await expect(page.locator('#sr')).toContainText('大きいので');
+  expect(await levels()).toBe(1);
+  await page.locator('#sr').getByRole('button', { name: 'やめる' }).click();
+  await expect(page.locator('#sr')).not.toContainText('大きいので');
+  expect(errors).toEqual([]);
+});
