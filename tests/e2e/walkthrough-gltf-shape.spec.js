@@ -209,6 +209,37 @@ test.describe('the scenes of the SketchUp model', () => {
     expect(await page.evaluate(() => [window.__gw.kind, window.__gw.meshes, window.__gw.hidden])).toEqual(['baked', 4, 1]);
   });
 
+  test('perspective or parallel by hand: the middle keeps its size; a scene brings its own; walking stays in perspective', async ({ page }) => {
+    const errors = await open(page, []);
+    await give(page, [file('1F'), file('2F')]);
+    const button = (name) => page.locator('#sr').getByRole('button', { name, exact: true });
+    const flat = () => page.evaluate(() => window.__gw.review.view().flat);
+    // How tall 1 m looks at the target, as a share of the window.
+    const size = () => page.evaluate(() => { const r = window.__gw.review; const c = r.camera(); c.updateMatrixWorld(); const up = c.position.clone().set(0, 1, 0).transformDirection(c.matrixWorld); const t = r.orbit.target; return t.clone().add(up).project(c).y - t.clone().project(c).y; });
+    await expect(button('遠近法')).toHaveAttribute('aria-pressed', 'true');
+    const before = await size();
+    await button('平行投影').click();
+    expect(await flat()).toBe(true);
+    expect(await size()).toBeCloseTo(before, 6);
+    await button('上').click();
+    expect(await flat()).toBe(true); // a direction keeps the choice
+    const at = await page.evaluate(() => { const c = window.__gw.review.camera(); c.updateMatrixWorld(); const p = c.position.clone().set(1.8, 0.7, -1.4).project(c); return [(p.x + 1) / 2 * innerWidth, (1 - p.y) / 2 * innerHeight]; });
+    await page.mouse.click(at[0], at[1]);
+    expect(await page.evaluate(() => window.__gw.review.state().selected)).toBe('TA-1');
+    await button('中を歩く').click();
+    await expect(button('平行投影')).toBeDisabled();
+    expect(await page.evaluate(() => !!window.__gw.review.camera().isPerspectiveCamera)).toBe(true);
+    await button('中を歩く').click();
+    await expect(button('平行投影')).toHaveAttribute('aria-pressed', 'true');
+    await press(page, '外観');
+    await expect(button('遠近法')).toHaveAttribute('aria-pressed', 'true');
+    await press(page, '1階 B案 平面');
+    await expect(button('平行投影')).toHaveAttribute('aria-pressed', 'true');
+    await press(page, '元の表示');
+    expect(await flat()).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
   for (const width of [1440, 1000, 720, 480]) {
     test(`${width} px wide: VR and the scenes can be pressed`, async ({ page }) => {
       await page.setViewportSize({ width, height: 800 });
