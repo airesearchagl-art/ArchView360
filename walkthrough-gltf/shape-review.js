@@ -48,6 +48,7 @@ const CSS = `
 #sr .sr-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #sr button, #sr input[type=text], #sr select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: #1b2230; color: #fff; }
 #sr button { cursor: pointer; }
+#sr button[disabled] { opacity: .55; cursor: default; }
 #sr button[aria-pressed=true] { background: #2563eb; border-color: #2563eb; }
 #sr input[type=text] { width: 100%; box-sizing: border-box; }
 #sr input[type=range] { flex: 1; min-width: 90px; }
@@ -93,11 +94,12 @@ export function createShapeReview(host) {
   const { scene, canvas, renderer } = host;
   const FOV = 45;
   const wide = new THREE.PerspectiveCamera(FOV, 1, 0.05, 2000); const level = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 2000);
-  let cam = wide;                    // level: only for a scene with a parallel view
+  let cam = wide;                    // level: a parallel view
   const orbit = { target: new THREE.Vector3(), yaw: 0.7, pitch: 0.6, dist: 20, roll: 0, fov: FOV, flat: false, aspect: 0 };
   let at = 0;                        // which view decides what is visible: 0 as exported, n + 1 scene n
   let sceneNow = -1;                 // the scene button that is pressed, -1 for none
   let posed = false;                 // the view was set by a scene: joining floors must not move it
+  let loose = false;                 // the same, and its target is SketchUp's: anywhere on the line of sight
   const lights = new THREE.Group();
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sun.position.set(0.5, 1, 0.8);
@@ -456,12 +458,31 @@ export function createShapeReview(host) {
     if (b.isEmpty()) return;
     b.getCenter(orbit.target);
     const r = b.getSize(new THREE.Vector3()).length() / 2;
-    Object.assign(orbit, { roll: 0, fov: FOV, flat: false, aspect: 0 }); posed = false; extent = null;
+    Object.assign(orbit, { roll: 0, fov: FOV, aspect: 0 }); posed = false; loose = false; extent = null; // parallel or not: as it is
     orbit.dist = Math.max(1, r / Math.sin(THREE.MathUtils.degToRad(FOV / 2)));
     if (dir) {
       orbit.yaw = Math.atan2(dir[0], dir[2]);
       orbit.pitch = Math.atan2(dir[1], Math.hypot(dir[0], dir[2]));
     }
+    place();
+  }
+
+  // Perspective or parallel, by hand. Both show the same size at the target, so only the target
+  // matters: what is in the middle of the window (the view itself does not move by this).
+  function project(flat) {
+    if (walking || orbit.flat === flat) return;
+    if (loose) {
+      cam.updateMatrixWorld();
+      ray.setFromCamera(new THREE.Vector2(0, 0), cam);
+      ray.near = orbit.flat ? 0 : 0.2; // not the wall the eye stands in
+      const hit = pickRay(); ray.near = 0; const b = bounds(); const from = orbit.flat ? orbit.target : cam.position;
+      const p = hit ? hit.point : b.isEmpty() ? null : b.getCenter(new THREE.Vector3());
+      const depth = p ? ray.ray.direction.dot(p.clone().sub(from)) : 0;
+      if (orbit.flat) orbit.target.addScaledVector(ray.ray.direction, depth);
+      else if (depth > 0.2) { orbit.target.copy(from).addScaledVector(ray.ray.direction, depth); orbit.dist = depth; }
+      loose = false;
+    }
+    orbit.flat = flat;
     place();
   }
 
@@ -497,10 +518,10 @@ export function createShapeReview(host) {
       if (selected && selected.part && !seenIn(selected.part.info.members[selected.index], at)) selected = null;
       host.regrid();
     }
-    if (!s) fit([1, 0.75, 1]);
+    if (!s) { orbit.flat = false; fit([1, 0.75, 1]); } // as it opened
     else {
       const o = s.camera && orbitOf(s.camera, FOV);
-      if (o) { orbit.target.copy(o.target); delete o.target; Object.assign(orbit, o); }
+      if (o) { orbit.target.copy(o.target); delete o.target; Object.assign(orbit, o); loose = true; }
       posed = true; place();
     }
   }
@@ -665,6 +686,8 @@ export function createShapeReview(host) {
       el('h2', {}, '見る向き'),
       el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t)),
         el('button', { type: 'button', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く')),
+      el('div', { className: 'sr-row', role: 'group', 'aria-label': '見え方', style: 'margin-top:6px' }, ...[['遠近法', false], ['平行投影', true]].map(([t, flat]) => // walking is always in perspective
+        el('button', { type: 'button', 'data-k': `p${Number(flat)}`, 'aria-pressed': String(flat === (orbit.flat && !walking)), disabled: walking, title: walking ? '「中を歩く」の間は遠近法です' : '', on: { click: () => { project(flat); refresh(); } } }, t))),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
       ...floorRows(),
       ...(plain() ? plainFloors(info.standard) : []),
@@ -707,7 +730,7 @@ export function createShapeReview(host) {
     get together() { return together; },
     single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; this.leave(); }, // other files are opened
+    anew() { fresh = true; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize: place,
@@ -728,7 +751,7 @@ export function createShapeReview(host) {
       boxes: () => extra.children.filter((o) => o.isMesh).map((o) => { const b = drawnBox(o); return { space: o.userData.space && o.userData.space.id, min: [b.min.x, -b.max.z, b.min.y].map((v) => v * 1000), max: [b.max.x, -b.min.z, b.max.y].map((v) => v * 1000) }; }),
       set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') view.hidden = new Set(v); else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
       ray(from, to) { toWorld(from, ray.ray.origin); ray.ray.direction.copy(toWorld(to)).sub(ray.ray.origin).normalize(); ray.near = 0; ray.far = Infinity; const h = pickRay(); if (h) select(h); return h && { id: h.part.info.members[h.index].id, point_mm: [h.point.x * 1000, -h.point.z * 1000, h.point.y * 1000] }; },
-      find: (t) => { const f = find(t); if (f) select(f); return !!f; }, pickAt, select, fit, orbit, place, camera,
+      find: (t) => { const f = find(t); if (f) select(f); return !!f; }, pickAt, select, fit, orbit, place, camera, project,
     },
   };
 }
