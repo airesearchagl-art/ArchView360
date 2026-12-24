@@ -215,8 +215,12 @@ function prepareModel(root, shape = false, json = null) {
   let ktx = 0;
   for (const t of texs) if (t.isCompressedTexture) ktx++;
   Object.assign(debug, { triangles: Math.round(tris), meshes, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
+  indexFloors();
+}
+// Again when a scene of the shape review shows other things: nobody stands on what is not drawn.
+function indexFloors() {
   const t0 = performance.now();
-  floorIndex = buildFloorIndex(floorMeshes);
+  floorIndex = buildFloorIndex(floorMeshes.filter(review.drawn));
   debug.floorIndex = floorIndex && { triangles: floorIndex.count, cell: floorIndex.cell, ms: Math.round(performance.now() - t0) };
 }
 
@@ -388,7 +392,7 @@ function startFromHash() {
 
 // ---------------------------------------------------------------- shape review
 const review = createShapeReview({
-  scene, canvas, renderer, walkCamera: camera,
+  scene, canvas, renderer, walkCamera: camera, sceneBar: $('gw-scenes'), busy: () => !!switching, regrid: () => indexFloors(),
   floors: () => floors,
   message: (t) => showMessage(t),
   xrActive: () => xrActive(),
@@ -575,7 +579,7 @@ function setFloorFiles(entries) {
     floors = sortFloors(entries);
     current = null; grouping = null;
     review.single(); review.anew();
-    pick = floors[0];
+    pick = floors.find((f) => f.first) || floors[0];
   }
   debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
   buildPanel();
@@ -695,7 +699,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     if (shape && !plain) switching.height = heightOf(shape);
     standOn(switching, useHash);
     if (shape && floors.length > 1) await weighFloors();
-    if (shape) review.attach(shape, gltf.scene, switching?.label);
+    if (shape) review.attach(shape, gltf.scene, switching?.label); else review.leave();
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
@@ -797,7 +801,7 @@ canvas.addEventListener('dblclick', (e) => {
   if (!model || review.orbiting()) return;
   const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
-  const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+  const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
   const n = hit && worldNormal(hit);
   if (hit && n && n.y > SPEC.floorNormalY) {
     rig.position.set(hit.point.x, hit.point.y, hit.point.z);
@@ -1080,7 +1084,7 @@ function xrStep(dt, inp) {
   if (r && r.ray && model && !xrs.hover && xrs.aimClock > 0.1) {
     xrs.aimClock = 0;
     raycaster.set(r.ray.origin, r.ray.dir); raycaster.far = 30;
-    const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+    const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
     const n = hit && worldNormal(hit);
     xrs.aimPoint = hit && n && n.y > SPEC.floorNormalY ? hit.point.clone() : null;
   } else if (!r || xrs.hover || !model) {
@@ -1155,6 +1159,6 @@ debug.sim = {
 // Offline package: the floors come from the package itself (see skp-html-converter).
 if (window.SHC_PACKAGE) {
   ui.mode.hidden = true;
-  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, triangles: f.triangles, load: f.load })));
+  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, triangles: f.triangles, first: f.first, load: f.load })));
 }
 debug.ready = true;

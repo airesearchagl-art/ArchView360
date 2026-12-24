@@ -20,6 +20,7 @@
 
 import * as THREE from 'three';
 import { cut, inFace, outlines } from './section-cap.js';
+import { drawScenes, fovFor, orbitOf, seenIn } from './shape-scenes.js';
 
 const FORMAT = 'shc-model/1';
 const CHANGE = { 追加: 0x16a34a, 寸法: 0xea580c, 移動: 0x2563eb, 属性: 0x9333ea, 材質: 0x9333ea, 削除: 0xdc2626 };
@@ -90,8 +91,13 @@ export function seeThrough(map) {
 
 export function createShapeReview(host) {
   const { scene, canvas, renderer } = host;
-  const cam = new THREE.PerspectiveCamera(45, 1, 0.05, 2000);
-  const orbit = { target: new THREE.Vector3(), yaw: 0.7, pitch: 0.6, dist: 20 };
+  const FOV = 45;
+  const wide = new THREE.PerspectiveCamera(FOV, 1, 0.05, 2000); const level = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 2000);
+  let cam = wide;                    // level: only for a scene with a parallel view
+  const orbit = { target: new THREE.Vector3(), yaw: 0.7, pitch: 0.6, dist: 20, roll: 0, fov: FOV, flat: false, aspect: 0 };
+  let at = 0;                        // which view decides what is visible: 0 as exported, n + 1 scene n
+  let sceneNow = -1;                 // the scene button that is pressed, -1 for none
+  let posed = false;                 // the view was set by a scene: joining floors must not move it
   const lights = new THREE.Group();
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sun.position.set(0.5, 1, 0.8);
@@ -155,6 +161,7 @@ export function createShapeReview(host) {
 
   // ---- cut faces: flat polygons that close every cut solid
   const shown = (category) => !view.hidden.has(category);
+  const drawn = (o) => seenIn(o.userData, at);
   function cutAt(axis) {
     const at = view.section[axis];
     if (at === null) return null;
@@ -162,7 +169,7 @@ export function createShapeReview(host) {
     const list = [];
     for (const part of parts) {
       for (const mesh of meshesOf(part)) {
-        if (!shown(mesh.userData.category)) continue;
+        if (!shown(mesh.userData.category) || !drawn(mesh)) continue;
         mesh.updateWorldMatrix(true, false);
         list.push({ mesh, owner: part, see: !!mesh.material.userData.see });
       }
@@ -220,13 +227,14 @@ export function createShapeReview(host) {
     addPart(info, root, label);
     if (fresh) {
       walking = false; fit([1, 0.75, 1]); fresh = false;
+      if (bounds().isEmpty() && scenes().length) { const n = scenes().findIndex((s) => s.levels.includes(info.level)); if (n >= 0) { sceneNow = n; apply(n); } } // nothing was visible when it was exported
     }
-    if (refit) { fit(); refit = false; }
+    if (refit) { if (posed) place(); else fit(); refit = false; }
     refresh();
   }
 
   function addPart(info, root, label = info.level) {
-    parts.push({ info, root, label }); cuts = [null, null, null];
+    parts.push({ info, root, label }); cuts = [null, null, null]; extent = null;
     for (const m of info.members) {
       if (m.reference && !seenReference.has(m.category)) { seenReference.add(m.category); view.hidden.add(m.category); }
     }
@@ -240,7 +248,7 @@ export function createShapeReview(host) {
     clearTimeout(capTimer);
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
-    parts = []; selected = null; materials.clear();
+    parts = []; selected = null; materials.clear(); extent = null;
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
     document.body.classList.remove('sr-on');
@@ -265,6 +273,7 @@ export function createShapeReview(host) {
   function memberMesh(part, index, mat) {
     const g = new THREE.Group();
     for (const o of meshesOf(part)) {
+      if (!drawn(o)) continue;
       for (const [i, start, count] of o.userData.ranges) {
         if (i !== index) continue;
         const geo = new THREE.BufferGeometry();
@@ -287,7 +296,7 @@ export function createShapeReview(host) {
   function groupMeshes(part, mat) { // one mesh per mesh, however many members
     const out = [];
     for (const o of meshesOf(part)) {
-      const list = o.userData.ranges.filter(([i]) => inSelection(part, i)); if (!list.length) continue;
+      const list = !drawn(o) ? [] : o.userData.ranges.filter(([i]) => inSelection(part, i)); if (!list.length) continue;
       const src = o.geometry.index.array; const idx = new Uint32Array(list.reduce((s, r) => s + r[2], 0)); let n = 0;
       for (const [, start, count] of list) { idx.set(src.subarray(start, start + count), n); n += count; }
       const geo = new THREE.BufferGeometry();
@@ -328,11 +337,11 @@ export function createShapeReview(host) {
     for (const p of parts) {
       p.root.traverse((o) => {
         if (o.userData.category === undefined) return;
-        o.visible = !view.hidden.has(o.userData.category) && (!o.userData.edges || view.edges);
+        o.visible = !view.hidden.has(o.userData.category) && (!o.userData.edges || view.edges) && drawn(o);
       });
       if (view.changes) {
         p.info.members.forEach((m, i) => {
-          if (m.change && !view.hidden.has(m.category)) extra.add(...memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
+          if (m.change && !view.hidden.has(m.category) && seenIn(m, at)) extra.add(...memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
         });
         for (const r of p.info.removed) {
           const [a, b] = r.bbox_mm.map((q) => toWorld(q));
@@ -409,7 +418,7 @@ export function createShapeReview(host) {
     if (!t) return null;
     for (const exact of [true, false]) {
       for (const part of parts) {
-        const index = part.info.members.findIndex((m) => (exact ? m.id.toLowerCase() === t : m.id.toLowerCase().includes(t)));
+        const index = part.info.members.findIndex((m) => seenIn(m, at) && (exact ? m.id.toLowerCase() === t : m.id.toLowerCase().includes(t)));
         if (index >= 0) return { part, index };
       }
     }
@@ -419,19 +428,27 @@ export function createShapeReview(host) {
   // ---- view from outside
   const camera = () => (walking || host.xrActive() ? host.walkCamera : cam);
   function place() {
-    const cp = Math.cos(orbit.pitch);
-    cam.position.set(Math.sin(orbit.yaw) * cp, Math.sin(orbit.pitch), Math.cos(orbit.yaw) * cp).multiplyScalar(orbit.dist).add(orbit.target);
+    const cp = Math.cos(orbit.pitch); const aspect = (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight);
+    const box = extent || (extent = bounds()); const mid = box.isEmpty() ? orbit.target : box.getCenter(new THREE.Vector3()); const size = box.isEmpty() ? 0 : box.getSize(new THREE.Vector3()).length();
+    cam = orbit.flat ? level : wide;
+    // A parallel view looks the same from any distance: stand outside, so that nothing is behind the eye.
+    const away = orbit.flat ? Math.max(orbit.dist, orbit.target.distanceTo(mid) + size) : orbit.dist;
+    cam.position.set(Math.sin(orbit.yaw) * cp, Math.sin(orbit.pitch), Math.cos(orbit.yaw) * cp).multiplyScalar(away).add(orbit.target);
     cam.up.set(0, 1, 0);
     if (cp < 1e-3) cam.up.set(-Math.sin(orbit.yaw), 0, -Math.cos(orbit.yaw)); // straight down: north stays up
-    cam.near = Math.max(0.02, orbit.dist / 1000); cam.far = orbit.dist * 20 + 200;
-    cam.aspect = (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight);
+    cam.near = Math.max(0.02, (box.containsPoint(cam.position) ? 0 : orbit.dist) / 1000);
+    cam.far = Math.max(orbit.dist * 20 + 200, cam.position.distanceTo(mid) + size);
+    const fov = fovFor(orbit, aspect);
+    if (orbit.flat) { cam.top = orbit.dist * Math.tan(THREE.MathUtils.degToRad(fov / 2)); cam.bottom = -cam.top; cam.right = cam.top * aspect; cam.left = -cam.right; } else { cam.fov = fov; cam.aspect = aspect; }
     cam.updateProjectionMatrix();
     cam.lookAt(orbit.target);
+    if (orbit.roll) cam.rotateZ(orbit.roll);
   }
+  let extent = null;                 // what place() needs of bounds(): kept until the shown members change
   function bounds() {
     const b = new THREE.Box3();
     const v = new THREE.Vector3();
-    for (const p of parts) for (const m of p.info.members) if (!m.reference) for (const q of m.bbox_mm) b.expandByPoint(toWorld(q, v));
+    for (const p of parts) for (const m of p.info.members) if (!m.reference && seenIn(m, at)) for (const q of m.bbox_mm) b.expandByPoint(toWorld(q, v));
     return b;
   }
   function fit(dir) {
@@ -439,7 +456,8 @@ export function createShapeReview(host) {
     if (b.isEmpty()) return;
     b.getCenter(orbit.target);
     const r = b.getSize(new THREE.Vector3()).length() / 2;
-    orbit.dist = Math.max(1, r / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2)));
+    Object.assign(orbit, { roll: 0, fov: FOV, flat: false, aspect: 0 }); posed = false; extent = null;
+    orbit.dist = Math.max(1, r / Math.sin(THREE.MathUtils.degToRad(FOV / 2)));
     if (dir) {
       orbit.yaw = Math.atan2(dir[0], dir[2]);
       orbit.pitch = Math.atan2(dir[1], Math.hypot(dir[0], dir[2]));
@@ -447,11 +465,48 @@ export function createShapeReview(host) {
     place();
   }
 
+  // ---- the scenes of the SketchUp model
+  const scenes = () => (parts[0] && parts[0].info.scenes) || [];
+  const base = () => new Set(parts.flatMap((p) => p.info.members.filter((m) => m.reference).map((m) => m.category)));
+  // A scene puts everything back as it was saved, like in SketchUp: what is visible and the view.
+  // What it does not save stays as it is. -1: as exported.
+  function goScene(n) {
+    const s = scenes()[n];
+    if (n >= 0 && !s) return;
+    if (host.busy()) { host.message('読み込みが終わってから、もう一度押してください。'); return; }
+    sceneNow = n; walking = false;
+    apply(n);
+    refresh();
+    // The floors that the scene shows, all together: a scene is of the whole building.
+    const have = new Set(host.floors().map((f) => f.label)); const want = new Set((s && s.shows ? s.levels : []).filter((l) => have.has(l)));
+    if (!want.size || have.size < 2) return;
+    const missing = [...want].some((l) => !shownFloors().includes(l));
+    if (missing && heavy(weigh(want))) { picked = want; refresh(); host.message('このシーンは複数の階にまたがり、大きいので、読み込む前に止めました。右の「階を重ねる」で、読み込むかを選べます。'); return; }
+    if (want.size > 1) showFloors(want);
+    else if (missing || together) { picked = null; together = null; refit = true; host.reload(want); }
+  }
+  // What is visible and the view of scene n, without loading anything.
+  function apply(n) {
+    const s = scenes()[n];
+    if (!s || s.shows) {
+      at = n + 1; extent = null;
+      view.hidden = base(); view.section = [null, null, null]; view.flip = [false, false, false]; view.changes = false;
+      if (selected && selected.part && !seenIn(selected.part.info.members[selected.index], at)) selected = null;
+      host.regrid();
+    }
+    if (!s) fit([1, 0.75, 1]);
+    else {
+      const o = s.camera && orbitOf(s.camera, FOV);
+      if (o) { orbit.target.copy(o.target); delete o.target; Object.assign(orbit, o); }
+      posed = true; place();
+    }
+  }
+
   const touches = new Map();
   let press = null;
   const orbiting = () => on && !walking && !host.xrActive();
   function pan(dx, dy) {
-    const k = (2 * orbit.dist * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))) / (canvas.clientHeight || window.innerHeight);
+    const k = (2 * orbit.dist * Math.tan(THREE.MathUtils.degToRad(fovFor(orbit, (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight)) / 2))) / (canvas.clientHeight || window.innerHeight);
     orbit.target.addScaledVector(new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), -dx * k)
       .addScaledVector(new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1), dy * k);
   }
@@ -470,10 +525,10 @@ export function createShapeReview(host) {
     if (touches.size === 2) {
       const o = [...touches].find(([id]) => id !== e.pointerId)[1];
       const before = Math.hypot(t.x - o.x, t.y - o.y); const after = Math.hypot(e.clientX - o.x, e.clientY - o.y);
-      if (before > 1 && after > 1) orbit.dist = THREE.MathUtils.clamp(orbit.dist * (before / after), 0.2, 1500);
+      if (before > 1 && after > 1) orbit.dist = THREE.MathUtils.clamp(orbit.dist * (before / after), Math.min(0.2, orbit.dist), Math.max(1500, orbit.dist));
       pan(dx / 2, dy / 2);
     } else if (t.pan) pan(dx, dy);
-    else { orbit.yaw -= dx * 0.006; orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.006, -Math.PI / 2, Math.PI / 2); }
+    else { orbit.roll = 0; orbit.yaw -= dx * 0.006; orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.006, -Math.PI / 2, Math.PI / 2); }
     t.x = e.clientX; t.y = e.clientY;
     place();
   });
@@ -488,14 +543,14 @@ export function createShapeReview(host) {
   canvas.addEventListener('wheel', (e) => {
     if (!orbiting()) return;
     e.preventDefault();
-    orbit.dist = THREE.MathUtils.clamp(orbit.dist * Math.exp(Math.sign(e.deltaY) * 0.12), 0.2, 1500);
+    orbit.dist = THREE.MathUtils.clamp(orbit.dist * Math.exp(Math.sign(e.deltaY) * 0.12), Math.min(0.2, orbit.dist), Math.max(1500, orbit.dist));
     place();
   }, { passive: false });
 
   // ---- panel
   const categories = () => {
     const c = new Map();
-    for (const p of parts) for (const m of p.info.members) c.set(m.category, (c.get(m.category) || 0) + 1);
+    for (const p of parts) for (const m of p.info.members) if (seenIn(m, at)) c.set(m.category, (c.get(m.category) || 0) + 1);
     return [...c].sort((a, b) => a[0].localeCompare(b[0], 'ja'));
   };
   // ---- several floors together (an atrium, a stair well)
@@ -595,7 +650,8 @@ export function createShapeReview(host) {
     panel.hidden = false;
     document.body.classList.add('sr-on');
     const info = parts[0].info;
-    const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference));
+    drawScenes(host.sceneBar, scenes(), sceneNow, goScene);
+    const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference && seenIn(m, at)));
     const b = bounds();
     const range = [[b.min.x, b.max.x], [-b.max.z, -b.min.z], [b.min.y, b.max.y]].map((r) => r.map((v) => Math.round(v * 1000)));
     const changed = info.previous_version ? parts.flatMap((p) => [...p.info.members.filter((m) => m.change).map((m) => m.change[0]), ...p.info.removed.map(() => '削除')]) : [];
@@ -642,12 +698,14 @@ export function createShapeReview(host) {
   place();
   return {
     material, attach, detach, camera, orbiting, addPart,
+    drawn,
     get active() { return on; },
     get walking() { return walking; },
     get together() { return together; },
-    single() { picked = null; together = null; refit = true; }, // a floor button: that floor alone
+    single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; }, // other files are opened
+    anew() { fresh = true; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; this.leave(); }, // other files are opened
+    leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize: place,
     // for tests and the self check
@@ -656,6 +714,7 @@ export function createShapeReview(host) {
         visible: parts.flatMap((p) => { const s = new Set(); for (const o of meshesOf(p)) if (o.visible) for (const r of o.userData.ranges) s.add(p.info.members[r[0]].id); return [...s]; }),
         selected: selected && (selected.space ? selected.space.id : selected.part.info.members[selected.index].id), overlays: extra.children.length }),
       members: () => parts.flatMap((p) => p.info.members),
+      scene: goScene, scenes, view: () => { cam.updateMatrixWorld(); return { scene: sceneNow, at, flat: orbit.flat, matrix: cam.matrixWorld.toArray(), projection: cam.projectionMatrix.toArray(), eye: cam.position.toArray() }; },
       // the cut faces, in mm: area by member, and the members that do not close
       caps: () => cuts.map((k) => k && { at: k.at, open: [...new Set(k.open.map((o) => o.owner.info.members[o.member].id))], lines: k.lines.length / 2,
         faces: k.faces.map((f) => ({ id: f.owner.info.members[f.member].id, see: f.see, area: (f.area - f.holes.reduce((s, h) => s + Math.abs(h.reduce((t, a, i) => { const b = h[(i + 1) % h.length]; return t + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2, 0)) * 1e6, box: f.box.map((x) => x * 1000), holes: f.holes.length,
