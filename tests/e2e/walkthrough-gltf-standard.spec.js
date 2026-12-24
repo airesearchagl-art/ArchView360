@@ -148,6 +148,31 @@ for (const mode of ['MASK', 'BLEND', null]) {
   });
 }
 
+// SketchUp 26.2 leaves the writing to an exporter that names itself "SimLab GLTF" and never says
+// SketchUp. Such a file opened in the baked mode, and its glass was left as the file says ("MASK").
+test('the form SketchUp 26.2 writes ("SimLab GLTF") opens in shape review, with the same members and clear glass', async ({ page }) => {
+  const errors = await start(page);
+  const made = { ...house, definitions: { ...house.definitions, 壁: { ...house.definitions.壁, faces: house.definitions.壁.faces.map((f, i) => (i === 2 ? { ...f, material: 'タイル' } : f)) } },
+    textures: { ガラス: { file: 'glass', size_mm: [200, 200] } }, materials: { ...house.materials, ガラス: [150, 200, 220, 1], タイル: [190, 120, 90, 1] } };
+  const images = { glass: lib.png(64, 64, (x) => [150, 200, 220, (x >> 2) % 2 ? 130 : 60]) };
+  const glb = (options) => ({ name: 'house.glb', mimeType: 'model/gltf-binary', buffer: lib.standardGlb(made, { images, ...options }) });
+  const members = () => page.evaluate(() => window.__gw.review.members().map((m) => JSON.stringify([m.category, m.level, m.bbox_mm.flat().map((v) => Math.round(v))])).sort());
+  await open(page, glb({}));
+  const before = { members: await members(), levels: (await state(page)).levels };
+  await open(page, glb({ simlab: true }));
+  expect(await state(page)).toMatchObject({ kind: 'standard', error: null, on: true, levels: before.levels });
+  expect(await members()).toEqual(before.members);
+  await expect(page.locator('#sr')).not.toContainText(/Geom3D|Assembly/);
+  const glass = () => page.evaluate(() => window.__gw.looks().filter((m) => m.picture).map((m) => [m.transparent, m.depthWrite, m.alphaTest]));
+  expect((await glass()).every(([clear, depth]) => clear && !depth)).toBe(true);
+  await page.locator('#gw-mode').selectOption('baked');
+  await page.waitForFunction(() => window.__gw.loaded && !window.__gw.loading && window.__gw.kind === 'baked');
+  const baked = await glass();
+  expect(baked.length).toBeGreaterThan(0);
+  expect(baked.every(([clear, depth, cut]) => clear && !depth && cut === 0)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
 test('VR panel: with the whole building shown, each floor button takes the wearer to that floor', async ({ page }) => {
   const errors = await start(page);
   await open(page, file('house.glb'));

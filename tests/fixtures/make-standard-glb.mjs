@@ -8,6 +8,11 @@
 //   - no tags, no attributes
 // Whether the faces sit on the group's node or on a nameless child is not known
 // for every version, so both can be made (holder).
+// SketchUp 26.2 was seen to write another form (simlab): asset.generator "SimLab GLTF",
+//   - a nameless root (axes), then "Assembly-1" (mm -> metre), then a view and the groups (inch -> mm)
+//   - the faces on leaves "Geom3D_" and the group's name, one leaf per material
+//   - the second and later group of one name ends in "_1"
+//   - "MASK" on every material, clear or not, and both ways of writing a material
 //
 // House: { definitions: { name: { kind, faces: [{ outer, holes, material }], children } },
 //          instances: [{ def, matrix, name, material, hidden }], materials, textures } in mm, Z up.
@@ -44,7 +49,8 @@ function flatten(face, triangulate = fan) { // -> corners (mm), triangles, norma
   return { points, triangles, normal, u, v };
 }
 
-export function standardGlb(house, { holder = true, specGloss = true, fallback = false, alphaMode = () => null, linear = false, names = true, lines = false, images = {}, turned = () => false, triangulate }  = {}) {
+export function standardGlb(house, { holder = true, specGloss = true, fallback = false, alphaMode = () => null, linear = false, names = true, lines = false, images = {}, turned = () => false, simlab = false, triangulate }  = {}) {
+  if (simlab) { fallback = true; alphaMode = () => 'MASK'; }
   const bin = []; let size = 0; const views = []; const accessors = []; const materials = []; const meshes = []; const nodes = []; const count = new Map();
   const view = (b) => { while (size % 4) { bin.push(Buffer.alloc(1)); size++; } views.push({ buffer: 0, byteOffset: size, byteLength: b.length }); bin.push(b); size += b.length; return views.length - 1; };
   const add = (array, type, componentType, extra = {}) => { accessors.push({ bufferView: view(Buffer.from(array.buffer)), componentType, count: array.length / { SCALAR: 1, VEC2: 2, VEC3: 3 }[type], type, ...extra }); return accessors.length - 1; };
@@ -59,10 +65,10 @@ export function standardGlb(house, { holder = true, specGloss = true, fallback =
         : { pbrMetallicRoughness: { baseColorFactor: factor, ...(tex ? { baseColorTexture: tex } : {}) } }) });
     return { index: materials.length - 1, size: t && t.size };
   };
-  let number = 20000;
+  let number = 20000; const named = new Set();
   const off = new Set((house.tags || []).filter((t) => t.visible === false).map((t) => t.name));
-  function mesh(def, inherited, flip) {
-    const primitives = house.definitions[def].faces.map((f) => {
+  function mesh(def, inherited, flip, only = () => true) {
+    const primitives = house.definitions[def].faces.filter(only).map((f) => {
       const face = flip ? { outer: [...f.outer].reverse(), holes: (f.holes || []).map((h) => [...h].reverse()), material: f.material } : f;
       const { points, triangles, normal, u, v } = flatten(face, triangulate); const m = material(face.material || inherited);
       const attributes = { POSITION: add(Float32Array.from(points.flat(), (x) => x / INCH), 'VEC3', 5126), NORMAL: add(Float32Array.from(points.flatMap(() => normal)), 'VEC3', 5126) };
@@ -74,14 +80,23 @@ export function standardGlb(house, { holder = true, specGloss = true, fallback =
   }
   function place(e, inherited, trail) {
     const d = house.definitions[e.def]; const own = e.material || inherited; const children = (d.children || []).filter((k) => !k.hidden).map((k) => place(k, own, [...trail, e.name]));
+    if (simlab) {
+      const again = named.has(e.name); named.add(e.name);
+      const used = (f) => f.material || own; const leaves = [...new Set(d.faces.map(used))].map((m) => { nodes.push({ mesh: mesh(e.def, own, turned(e), (f) => used(f) === m), name: `Geom3D_${e.name}` }); return nodes.length - 1; });
+      const scale = trail.length ? 1 : INCH; const matrix = e.matrix.map((v, i) => (i < 11 ? v * scale : i < 15 && trail.length ? v / INCH : v));
+      nodes.push({ name: again ? `${e.name}_1` : e.name, matrix, ...(leaves.length + children.length ? { children: [...leaves, ...children] } : {}) }); return nodes.length - 1;
+    }
     const node = { name: names && e.name ? e.name : String(++number), matrix: e.matrix.map((v, i) => (i > 11 && i < 15 ? v / INCH : v)) };
     if (d.faces.length) { const m = mesh(e.def, own, turned(e)); if (holder) { nodes.push({ mesh: m, name: String(++number) }); children.unshift(nodes.length - 1); } else node.mesh = m; }
     if (children.length) node.children = children;
     nodes.push(node); return nodes.length - 1;
   }
   const top = house.instances.filter((e) => !e.hidden && !off.has(e.tag)).map((e) => place(e, null, []));
-  nodes.push({ name: 'Root Node', matrix: [0.0254, 0, 0, 0, 0, 0, -0.0254, 0, 0, 0.0254, 0, 0, 0, 0, 0, 1].map(Math.fround), children: top });
-  const json = { asset: { version: '2.0', generator: 'SketchUp GLTF Exporter', copyright: 'stand-in, not made by SketchUp' }, scene: 0, scenes: [{ nodes: [nodes.length - 1] }], nodes, meshes, materials, accessors, bufferViews: views, buffers: [{ byteLength: size }],
+  if (simlab) {
+    nodes.push({ name: 'Active View' }, { name: 'Assembly-1', scale: [0.001, 0.001, 0.001], children: [nodes.length, ...top] });
+    nodes.push({ matrix: [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1], children: [nodes.length - 1] });
+  } else nodes.push({ name: 'Root Node', matrix: [0.0254, 0, 0, 0, 0, 0, -0.0254, 0, 0, 0.0254, 0, 0, 0, 0, 0, 1].map(Math.fround), children: top });
+  const json = { asset: { version: '2.0', generator: simlab ? 'SimLab GLTF' : 'SketchUp GLTF Exporter', copyright: 'stand-in, not made by SketchUp' }, scene: 0, scenes: [{ nodes: [nodes.length - 1] }], nodes, meshes, materials, accessors, bufferViews: views, buffers: [{ byteLength: size }],
     ...(specGloss ? { extensionsUsed: ['KHR_materials_pbrSpecularGlossiness'] } : {}),
     ...(pictures.length ? { images: pictures.map((p) => ({ bufferView: p.bufferView, mimeType: 'image/png' })), textures: pictures.map((_, i) => ({ source: i, sampler: 0 })), samplers: [{ wrapS: 10497, wrapT: 10497 }] } : {}) };
   return pack(json, Buffer.concat(bin));
