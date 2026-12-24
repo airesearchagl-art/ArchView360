@@ -14,6 +14,7 @@
 //
 //   node tests/fixtures/make-standard-glb.mjs house.json out.glb [images folder]
 import { readFileSync, writeFileSync } from 'node:fs';
+import { deflateSync } from 'node:zlib';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -43,7 +44,7 @@ function flatten(face, triangulate = fan) { // -> corners (mm), triangles, norma
   return { points, triangles, normal, u, v };
 }
 
-export function standardGlb(house, { holder = true, specGloss = true, linear = false, names = true, lines = false, images = {}, turned = () => false, triangulate }  = {}) {
+export function standardGlb(house, { holder = true, specGloss = true, fallback = false, alphaMode = () => null, linear = false, names = true, lines = false, images = {}, turned = () => false, triangulate }  = {}) {
   const bin = []; let size = 0; const views = []; const accessors = []; const materials = []; const meshes = []; const nodes = []; const count = new Map();
   const view = (b) => { while (size % 4) { bin.push(Buffer.alloc(1)); size++; } views.push({ buffer: 0, byteOffset: size, byteLength: b.length }); bin.push(b); size += b.length; return views.length - 1; };
   const add = (array, type, componentType, extra = {}) => { accessors.push({ bufferView: view(Buffer.from(array.buffer)), componentType, count: array.length / { SCALAR: 1, VEC2: 2, VEC3: 3 }[type], type, ...extra }); return accessors.length - 1; };
@@ -51,8 +52,9 @@ export function standardGlb(house, { holder = true, specGloss = true, linear = f
   const c = (v) => { const x = v / 255; return linear ? (x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4) : Math.fround(x); };
   const material = (name) => {
     const [r, g, b, a] = house.materials[name] || [250, 250, 250, 1]; const base = name || 'default_face_material'; const n = count.get(base) || 0; count.set(base, n + 1);
-    const factor = [c(r), c(g), c(b), a]; const t = texture(name); const tex = t ? { index: t.index } : null;
-    materials.push({ name: `${base}${n || ''}`, doubleSided: true, ...(a < 1 ? { alphaMode: 'BLEND' } : {}),
+    const factor = [c(r), c(g), c(b), a]; const t = texture(name); const tex = t ? { index: t.index } : null; const mode = alphaMode(name) || (a < 1 ? 'BLEND' : null);
+    const plain = { baseColorFactor: tex ? [1, 1, 1, a] : factor, ...(tex ? { baseColorTexture: tex } : {}) }; // fallback: written beside the older form
+    materials.push({ name: `${base}${n || ''}`, doubleSided: true, ...(mode ? { alphaMode: mode } : {}), ...(specGloss && fallback ? { pbrMetallicRoughness: plain } : {}),
       ...(specGloss ? { extensions: { KHR_materials_pbrSpecularGlossiness: { diffuseFactor: factor, ...(tex ? { diffuseTexture: tex } : {}), specularFactor: [0, 0, 0], glossinessFactor: 0 } } }
         : { pbrMetallicRoughness: { baseColorFactor: factor, ...(tex ? { baseColorTexture: tex } : {}) } }) });
     return { index: materials.length - 1, size: t && t.size };
@@ -83,6 +85,15 @@ export function standardGlb(house, { holder = true, specGloss = true, linear = f
     ...(specGloss ? { extensionsUsed: ['KHR_materials_pbrSpecularGlossiness'] } : {}),
     ...(pictures.length ? { images: pictures.map((p) => ({ bufferView: p.bufferView, mimeType: 'image/png' })), textures: pictures.map((_, i) => ({ source: i, sampler: 0 })), samplers: [{ wrapS: 10497, wrapT: 10497 }] } : {}) };
   return pack(json, Buffer.concat(bin));
+}
+
+// A picture, for tests: pixel(x, y) -> [r, g, b, a].
+export function png(width, height, pixel) {
+  const crc = (b) => { let c = ~0; for (const v of b) { c ^= v; for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
+  const chunk = (type, data) => { const b = Buffer.concat([Buffer.from(type), data]); const n = Buffer.alloc(4); n.writeUInt32BE(data.length); const e = Buffer.alloc(4); e.writeUInt32BE(crc(b)); return Buffer.concat([n, b, e]); };
+  const head = Buffer.alloc(13); head.writeUInt32BE(width, 0); head.writeUInt32BE(height, 4); head[8] = 8; head[9] = 6;
+  const rows = []; for (let y = 0; y < height; y++) { rows.push(0); for (let x = 0; x < width; x++) rows.push(...pixel(x, y)); }
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(Buffer.from(rows))), chunk('IEND', Buffer.alloc(0))]);
 }
 
 export function pack(json, body) {

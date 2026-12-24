@@ -76,6 +76,18 @@ function el(tag, props = {}, ...kids) {
 }
 
 // host = { scene, canvas, renderer, walkCamera, floors(), reload(), message(text), xrActive(), selfCheck }
+// How a picture lets light through: 'none' (every pixel solid), 'holes' (solid
+// with holes, e.g. punched metal) or 'veil' (nowhere solid, e.g. figured glass).
+export function seeThrough(map) {
+  const N = 64; const cv = document.createElement('canvas'); cv.width = N; cv.height = N;
+  const x = cv.getContext('2d', { willReadFrequently: true });
+  if (!x || !map.image || map.isCompressedTexture) return 'holes';
+  x.imageSmoothingEnabled = false; x.drawImage(map.image, 0, 0, N, N);
+  const d = x.getImageData(0, 0, N, N).data; let solid = 0; let clear = 0;
+  for (let i = 3; i < d.length; i += 4) if (d[i] > 250) solid++; else clear++;
+  return clear === 0 ? 'none' : solid === 0 ? 'veil' : 'holes';
+}
+
 export function createShapeReview(host) {
   const { scene, canvas, renderer } = host;
   const cam = new THREE.PerspectiveCamera(45, 1, 0.05, 2000);
@@ -104,17 +116,6 @@ export function createShapeReview(host) {
   const seenReference = new Set();   // reference points start hidden
 
   // ---- materials: lit. Pushed back a little, so that lines and cut faces win where they coincide.
-  // How a picture lets light through: 'none' (every pixel solid), 'holes' (solid
-  // with holes, e.g. punched metal) or 'veil' (nowhere solid, e.g. figured glass).
-  function seeThrough(map) {
-    const N = 64; const cv = document.createElement('canvas'); cv.width = N; cv.height = N;
-    const x = cv.getContext('2d', { willReadFrequently: true });
-    if (!x || !map.image) return 'holes';
-    x.imageSmoothingEnabled = false; x.drawImage(map.image, 0, 0, N, N);
-    const d = x.getImageData(0, 0, N, N).data; let solid = 0; let clear = 0;
-    for (let i = 3; i < d.length; i += 4) if (d[i] > 250) solid++; else clear++;
-    return clear === 0 ? 'none' : solid === 0 ? 'veil' : 'holes';
-  }
   const pictures = new Map();        // the same picture comes once per floor: keep one copy on the GPU
   function material(src) {
     if (materials.has(src)) return materials.get(src);
@@ -122,9 +123,9 @@ export function createShapeReview(host) {
     if (map && map.name) {
       if (pictures.has(map.name)) { const same = pictures.get(map.name); if (same !== map) { map.dispose(); map.image?.close?.(); map = same; } } else pictures.set(map.name, map);
     }
-    const kind = map && src.transparent && src.opacity === 1 ? seeThrough(map) : src.transparent ? 'veil' : 'none';
-    const m = new THREE.MeshLambertMaterial({ color: src.color, map, side: THREE.DoubleSide, transparent: kind !== 'none', opacity: src.opacity,
-      depthWrite: kind !== 'veil', alphaTest: kind === 'holes' ? 0.02 : 0, clippingPlanes: active(),
+    const kind = map && src.transparent && src.opacity === 1 ? seeThrough(map) : src.transparent ? 'veil' : map && src.alphaTest > 0 ? 'cut' : 'none';
+    const m = new THREE.MeshLambertMaterial({ color: src.color, map, side: THREE.DoubleSide, transparent: kind === 'veil' || kind === 'holes', opacity: src.opacity,
+      depthWrite: kind !== 'veil', alphaTest: kind === 'holes' ? 0.02 : kind === 'cut' ? src.alphaTest : 0, clippingPlanes: active(),
       polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
     m.userData.see = kind === 'veil';
     src.dispose();

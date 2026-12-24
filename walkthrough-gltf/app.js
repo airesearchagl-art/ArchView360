@@ -32,7 +32,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
-import { createShapeReview, shapeInfo } from './shape-review.js';
+import { createShapeReview, seeThrough, shapeInfo } from './shape-review.js';
 import { NotReadable, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
 
 const SPEC = Object.freeze({
@@ -158,6 +158,14 @@ function disposeModel() {
 
 // Lighting is baked, so show each material unlit. The baked image may sit in
 // baseColorTexture or emissiveTexture depending on how the bake was exported.
+// Only for a glb that SketchUp wrote itself: it may call glass with a half clear
+// picture "MASK", which cuts the picture into solid stripes and holes, or nothing.
+let bySketchUp = false;
+function clearLikeSketchUp(m) {
+  const kind = seeThrough(m.map);
+  if (kind === 'veil') { m.transparent = true; m.alphaTest = 0; m.depthWrite = false; }
+  else if (kind === 'holes' && !m.alphaTest) m.alphaTest = 0.5;
+}
 const unlitCache = new Map();
 debug.unlitCached = () => unlitCache.size;
 function toUnlit(src) {
@@ -175,6 +183,7 @@ function toUnlit(src) {
     transparent: src.transparent, opacity: src.opacity, alphaTest: src.alphaTest,
     side: src.side, depthWrite: src.depthWrite, vertexColors: src.vertexColors,
   });
+  if (bySketchUp && map && !map.isCompressedTexture && !src.transparent) clearLikeSketchUp(dst);
   if (src.alphaMap) dst.alphaMap = src.alphaMap;
   // Only the textures move over; free the PBR material itself.
   src.dispose();
@@ -183,8 +192,8 @@ function toUnlit(src) {
   return dst;
 }
 
-function prepareModel(root, shape = false) {
-  unlitCache.clear();
+function prepareModel(root, shape = false, json = null) {
+  unlitCache.clear(); bySketchUp = !shape && isSketchUp(json);
   const mats = new Set(); const texs = new Set();
   let tris = 0; let meshes = 0;
   root.traverse((o) => {
@@ -680,7 +689,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     scene.add(model);
     if (shape && switching && !switching.std && review.together) await addOtherFloors(switching, review.together);
     model.updateMatrixWorld(true);
-    prepareModel(model, !!shape);
+    prepareModel(model, !!shape, gltf.parser?.json);
     debug.usedExtensions = (plain ? std.usedExtensions : gltf.parser?.json?.extensionsUsed || []).slice();
     debug.fileName = name;
     if (shape && !plain) switching.height = heightOf(shape);
@@ -1113,6 +1122,7 @@ renderer.setAnimationLoop(() => {
   updateStats(dt);
 });
 
+debug.looks = () => { const m = new Set(); model?.traverse((o) => { if (o.isMesh) m.add(o.material); }); return [...m].map((x) => ({ picture: !!x.map, transparent: x.transparent, alphaTest: x.alphaTest, depthWrite: x.depthWrite })); };
 debug.pose = () => currentPose();
 debug.eyeHeight = () => lift.position.y + camera.position.y; // eye above the floor the rig stands on
 debug.eyeWorld = () => headWorld(new THREE.Vector3()).toArray();

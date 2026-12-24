@@ -169,7 +169,10 @@ function materialsOf(json) {
   const plain = (json.materials || []).map((m) => {
     const old = m.extensions && m.extensions[SPEC_GLOSS]; const p = m.pbrMetallicRoughness || {};
     const colour = (old ? old.diffuseFactor : p.baseColorFactor) || [1, 1, 1, 1];
-    return { colour: [...colour, 1].slice(0, 4), map: old ? old.diffuseTexture : p.baseColorTexture, alphaMode: m.alphaMode, alphaCutoff: m.alphaCutoff };
+    const map = (old && old.diffuseTexture) || p.baseColorTexture;
+    // SketchUp shows a picture as clear as its pixels are, whatever the file says: "MASK" (cut out
+    // where less than half solid) or nothing at all. BLEND: the shape review looks at the pixels.
+    return { colour: [...colour, 1].slice(0, 4), map, ...(own && map ? { alphaMode: 'BLEND' } : { alphaMode: m.alphaMode, alphaCutoff: m.alphaCutoff }) };
   });
   const screen = own && screenColours(plain.map((p) => p.colour));
   const names = new Map(); const key = plain.map((p) => JSON.stringify(p));

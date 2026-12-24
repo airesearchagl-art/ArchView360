@@ -105,6 +105,30 @@ test('開き方: the baked walkthrough stays the default for other files and can
   await expect(page.locator('#gw-msg')).toContainText('圧縮');
 });
 
+// Glass made of a picture that is half clear everywhere (stripes of 24 % and 51 %), and a
+// punched panel. Seen on Quest 3: such glass was solid in the shape review, and thin blue
+// stripes with holes between them in the baked mode, as when the file says "MASK".
+for (const mode of ['MASK', 'BLEND', null]) {
+  test(`a half clear picture is glass in both modes, whatever the file calls it (${mode || 'nothing'})`, async ({ page }) => {
+    const errors = await start(page);
+    const pictured = { ...house, textures: { ガラス: { file: 'glass', size_mm: [200, 200] }, ボード: { file: 'punched', size_mm: [100, 100] }, コンクリート: { file: 'tile', size_mm: [600, 600] } },
+      materials: { ...house.materials, ガラス: [150, 200, 220, 1] } };
+    const images = { glass: lib.png(64, 64, (x) => [150, 200, 220, (x >> 2) % 2 ? 130 : 60]), punched: lib.png(64, 64, (x, y) => [240, 238, 230, (x % 32 - 16) ** 2 + (y % 32 - 16) ** 2 < 100 ? 0 : 255]), tile: lib.png(8, 8, () => [176, 176, 172, 255]) };
+    const glb = { name: 'house.glb', mimeType: 'model/gltf-binary', buffer: lib.standardGlb(pictured, { images, fallback: true, alphaMode: (n) => (n === 'ガラス' || n === 'ボード' ? mode : null) }) };
+    const looks = () => page.evaluate(() => window.__gw.looks().filter((m) => m.picture).map((m) => [m.transparent, m.depthWrite]).sort().map(String));
+    await open(page, glb);
+    expect((await state(page)).kind).toBe('standard');
+    expect(await looks()).toEqual(['false,true', 'true,false', 'true,true']); // tile, glass, punched panel
+    await page.locator('#gw-mode').selectOption('baked');
+    await page.waitForFunction(() => window.__gw.loaded && !window.__gw.loading && window.__gw.kind === 'baked');
+    const baked = await page.evaluate(() => window.__gw.looks().filter((m) => m.picture));
+    expect(baked.filter((m) => m.transparent && !m.depthWrite && m.alphaTest === 0).length).toBeGreaterThan(0); // glass
+    expect(baked.filter((m) => !m.transparent && m.alphaTest === 0).length).toBeGreaterThan(0); // tile
+    if (mode !== 'BLEND') expect(baked.filter((m) => !m.transparent && m.alphaTest === 0.5).length).toBeGreaterThan(0); // holes stay cut out
+    expect(errors).toEqual([]);
+  });
+}
+
 test('VR panel: with the whole building shown, each floor button takes the wearer to that floor', async ({ page }) => {
   const errors = await start(page);
   await open(page, file('house.glb'));
