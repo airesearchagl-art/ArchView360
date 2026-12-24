@@ -1,0 +1,147 @@
+// Shape review mode (形状確認モード) of the glTF walkthrough page.
+//
+// Fixtures shape_1F.glb / shape_2F.glb: a fictional two-storey house made by
+// skp-html-converter (scene.extras.shc). No real project data. The baked mode's
+// own tests are in walkthrough-gltf.spec.js and must stay unchanged.
+const { test, expect } = require('@playwright/test');
+const path = require('path');
+
+const FX = (n) => path.join(__dirname, '..', 'fixtures', n);
+
+async function open(page, files) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto('/walkthrough-gltf.html');
+  await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  if (!files.length) return errors;
+  await page.setInputFiles('#gw-input', files.map(FX));
+  await page.waitForFunction(() => window.__gw.loaded || window.__gw.error, null, { timeout: 20000 });
+  return errors;
+}
+
+test('a marked glb opens in shape review: panel, members, not converted to unlit', async ({ page }) => {
+  const errors = await open(page, ['shape_1F.glb', 'shape_2F.glb']);
+  await expect(page.locator('#sr')).toBeVisible();
+  await expect(page.locator('#sr')).toContainText('設計原本ではありません');
+  const s = await page.evaluate(() => ({ st: window.__gw.review.state(), unlit: window.__gw.unlitConverted, err: window.__gw.error }));
+  expect(s.err).toBeNull();
+  expect(s.unlit).toBe(0);
+  expect(s.st.levels).toEqual(['1F']);
+  expect(s.st.members).toContain('C-111');
+  expect(errors).toEqual([]);
+});
+
+test('category on/off, section, picking by ID, floor switching', async ({ page }) => {
+  await open(page, ['shape_1F.glb', 'shape_2F.glb']);
+  await page.locator('#sr label', { hasText: '外壁' }).locator('input').uncheck();
+  expect(await page.evaluate(() => window.__gw.review.state().visible.some((id) => id.startsWith('W-')))).toBe(false);
+  await page.locator('#sr').getByRole('button', { name: 'Z', exact: true }).click();
+  expect(await page.evaluate(() => window.__gw.review.state().section[2])).not.toBeNull();
+  const box = page.getByLabel('部材のID');
+  await box.click(); await page.keyboard.type('s-1f'); await page.keyboard.press('Enter'); // W A S D must reach the field
+  await expect(page.locator('#sr dl').first()).toContainText('S-1F');
+  await page.locator('#gw-floors button', { hasText: '2F' }).click();
+  await page.waitForFunction(() => window.__gw.loaded && window.__gw.currentFloor === '2F');
+  expect(await page.evaluate(() => window.__gw.review.state().levels)).toEqual(['2F']);
+});
+
+test('clicking the model picks a member; walking keeps the 1.5 m eye height', async ({ page }) => {
+  await open(page, ['shape_1F.glb']);
+  const size = page.viewportSize();
+  await page.mouse.click(size.width / 2 - 60, size.height / 2);
+  expect(await page.evaluate(() => window.__gw.review.state().selected)).not.toBeNull();
+  await page.locator('#sr').getByRole('button', { name: '中を歩く' }).click();
+  expect(await page.evaluate(() => window.__gw.eyeHeight())).toBeCloseTo(1.5, 2);
+});
+
+test('section faces are closed; all floors together; a floor button shows that floor alone', async ({ page }) => {
+  const errors = await open(page, ['shape_1F.glb', 'shape_2F.glb']);
+  await page.locator('#sr').getByRole('button', { name: '全階を表示' }).click();
+  await page.waitForFunction(() => window.__gw.loaded && !window.__gw.loading && window.__gw.review.state().levels.length === 2);
+  const cut = await page.evaluate(() => { const r = window.__gw.review; r.set({ section: [null, null, 5000] }); return r.caps()[2]; });
+  expect(cut.open).toEqual([]);
+  expect(cut.faces.find((f) => f.id === 'C-211').area).toBeCloseTo(400 * 400, -1);
+  await page.locator('#gw-floors button', { hasText: '1F' }).click();
+  await page.waitForFunction(() => window.__gw.loaded && !window.__gw.loading && window.__gw.review.state().levels.length === 1);
+  expect(errors).toEqual([]);
+});
+
+test('an unmarked glb after a marked one goes back to the baked mode', async ({ page }) => {
+  await open(page, ['shape_1F.glb', 'shape_2F.glb']);
+  await page.evaluate(() => { window.__gw.loaded = false; });
+  await page.setInputFiles('#gw-input', FX('tiny-room.glb'));
+  await page.waitForFunction(() => window.__gw.loaded && window.__gw.fileName === 'tiny-room.glb');
+  await expect(page.locator('#sr')).toBeHidden();
+  expect(await page.evaluate(() => [window.__gw.unlitConverted, window.__gw.review.state().on])).toEqual([3, false]);
+});
+
+// One shape placed many times (skp-html-converter 0.4.0 and later): made here by
+// tests/fixtures/make-shared-glb.mjs, four chairs of one shape on a floor.
+test.describe('one shape placed many times', () => {
+  let lib;
+  test.beforeAll(async () => { lib = await import('../fixtures/make-shared-glb.mjs'); });
+  async function openShared(page) {
+    const errors = await open(page, []);
+    await page.setInputFiles('#gw-input', { name: 'chairs_1F.glb', mimeType: 'model/gltf-binary', buffer: lib.sharedGlb() });
+    await page.waitForFunction(() => window.__gw.loaded || window.__gw.error, null, { timeout: 20000 });
+    return errors;
+  }
+
+  test('clicking each copy picks that copy, and only it lights up', async ({ page }) => {
+    const errors = await openShared(page);
+    await page.locator('#sr').getByRole('button', { name: '上', exact: true }).click();
+    for (const { id, bbox_mm: [a, b] } of lib.CHAIRS) {
+      const at = await page.evaluate(([x, y, z]) => {
+        const c = window.__gw.review.camera(); c.updateMatrixWorld();
+        const p = c.position.clone().set(x / 1000, z / 1000, -y / 1000).project(c); const r = document.querySelector('canvas').getBoundingClientRect();
+        return [r.left + ((p.x + 1) / 2) * r.width, r.top + ((1 - p.y) / 2) * r.height];
+      }, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, b[2]]);
+      await page.mouse.click(...at);
+      const { selected, boxes } = await page.evaluate(() => ({ selected: window.__gw.review.state().selected, boxes: window.__gw.review.boxes() }));
+      expect(selected).toBe(id);
+      expect(boxes).toHaveLength(1);
+      [...boxes[0].min, ...boxes[0].max].forEach((v, i) => expect(v).toBeCloseTo([...a, ...b][i], 1));
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test('section, picking on a cut face, category off; ranges in any order, or none', async ({ page }) => {
+    const errors = await openShared(page);
+    const r = await page.evaluate((chairs) => {
+      const api = window.__gw.review; const down = (x, y) => api.ray([x, y, 5000], [x, y, 0]);
+      const over = chairs.map(({ bbox_mm: [a, b] }) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+      api.set({ section: [null, null, 400] });
+      const caps = api.caps()[2]; const cut = over.map((p) => down(...p));
+      api.set({ section: [null, null, null], hidden: ['家具'] });
+      const through = over.map((p) => down(...p).id);
+      return { open: caps.open, areas: caps.faces.filter((f) => f.id.startsWith('CH-')).map((f) => Math.round(f.area)), cut: cut.map((h) => [h.id, Math.round(h.point_mm[2])]), through,
+        wall: api.ray([200, -3000, 1000], [200, 0, 1000]).id, past: api.ray([6750, -3000, 250], [6750, 0, 250]).id };
+    }, lib.CHAIRS);
+    expect(r).toEqual({ open: [], areas: [240000, 240000, 240000, 240000], cut: lib.CHAIRS.map((c) => [c.id, 400]), through: ['FL-1', 'FL-1', 'FL-1', 'FL-1'], wall: 'WA-1', past: 'WA-1' });
+    expect(errors).toEqual([]);
+  });
+});
+
+// Files dropped on the page: the triangles are counted before a floor is opened.
+test('all floors: asked first when they draw too many triangles, however small the files', async ({ page }) => {
+  const { sharedGlb } = await import('../fixtures/make-shared-glb.mjs');
+  const floor = (n, places) => ({ name: `chairs_${n}F.glb`, mimeType: 'model/gltf-binary', buffer: sharedGlb({ extra: places }) });
+  const show = async (places) => {
+    await page.evaluate(() => { window.__gw.loaded = false; });
+    await page.setInputFiles('#gw-input', [floor(1, 0), floor(2, places)]);
+    await page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
+    await page.locator('#sr').getByRole('button', { name: '全階を表示' }).click();
+  };
+  const levels = () => page.evaluate(() => window.__gw.review.state().levels.length);
+  const errors = await open(page, []);
+  await show(0);
+  await expect.poll(levels).toBe(2);
+  await expect(page.locator('#sr')).not.toContainText('大きいので');
+  await show(100000); // 12 triangles each: 1.2 million, on a floor that is not opened
+  await expect(page.locator('#sr')).toContainText('大きいので');
+  expect(await levels()).toBe(1);
+  await page.locator('#sr').getByRole('button', { name: 'やめる' }).click();
+  await expect(page.locator('#sr')).not.toContainText('大きいので');
+  expect(errors).toEqual([]);
+});
