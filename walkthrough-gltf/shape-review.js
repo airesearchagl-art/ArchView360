@@ -467,7 +467,7 @@ export function createShapeReview(host) {
 
   // ---- the scenes of the SketchUp model
   const scenes = () => (parts[0] && parts[0].info.scenes) || [];
-  const base = () => new Set(parts.flatMap((p) => p.info.members.filter((m) => m.reference).map((m) => m.category)));
+  const base = () => new Set(seenReference); // also those of a floor that is not loaded now: it may join
   // A scene puts everything back as it was saved, like in SketchUp: what is visible and the view.
   // What it does not save stays as it is. -1: as exported.
   function goScene(n) {
@@ -478,7 +478,10 @@ export function createShapeReview(host) {
     apply(n);
     refresh();
     // The floors that the scene shows, all together: a scene is of the whole building.
-    const have = new Set(host.floors().map((f) => f.label)); const want = new Set((s && s.shows ? s.levels : []).filter((l) => have.has(l)));
+    const have = new Set(host.floors().map((f) => f.label));
+    const closed = (s && s.shows ? s.levels : []).filter((l) => !have.has(l) && !parts.some((p) => p.info.level === l)); // files are opened one at a time on Quest
+    if (closed.length) host.message(`このシーンに出る階のうち、${closed.join('・')}はまだ開いていません。`);
+    const want = new Set((s && s.shows ? s.levels : []).filter((l) => have.has(l)));
     if (!want.size || have.size < 2) return;
     const missing = [...want].some((l) => !shownFloors().includes(l));
     if (missing && heavy(weigh(want))) { picked = want; refresh(); host.message('このシーンは複数の階にまたがり、大きいので、読み込む前に止めました。右の「階を重ねる」で、読み込むかを選べます。'); return; }

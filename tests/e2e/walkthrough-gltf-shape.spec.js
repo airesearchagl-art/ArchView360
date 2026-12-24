@@ -145,3 +145,82 @@ test('all floors: asked first when they draw too many triangles, however small t
   await expect(page.locator('#sr')).not.toContainText('大きいので');
   expect(errors).toEqual([]);
 });
+
+test.describe('the scenes of the SketchUp model', () => {
+  let lib;
+  test.beforeAll(async () => { lib = await import('../fixtures/make-scenes-glb.mjs'); });
+  const file = (level, options) => ({ name: `house_${level}.glb`, mimeType: 'model/gltf-binary', buffer: lib.scenesGlb(level, options) });
+  const settled = (page) => page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
+  async function give(page, files) {
+    await page.evaluate(() => { window.__gw.loaded = false; });
+    await page.setInputFiles('#gw-input', files);
+    await settled(page);
+  }
+  const bar = (page) => page.locator('#gw-scenes');
+  const press = async (page, name) => { await bar(page).getByRole('button', { name, exact: true }).click(); await settled(page); };
+  const visible = (page) => page.evaluate(() => window.__gw.review.state().visible.sort());
+
+  test('a button per scene: what is visible, the floors, the view', async ({ page }) => {
+    const errors = await open(page, []);
+    await expect(bar(page)).toBeHidden();
+    await give(page, [file('1F'), file('2F')]);
+    await expect(bar(page).getByRole('button')).toHaveText(['元の表示', ...lib.SCENES.map((s) => s.name)]);
+    expect(await visible(page)).toEqual(['FL-1', 'TA-1', 'WA-1']);
+    await press(page, '外観');
+    expect(await visible(page)).toEqual(['FL-1', 'FL-2', 'RF-2', 'TA-1', 'WA-1', 'WA-2']);
+    const eye = await page.evaluate(() => window.__gw.review.view().eye.map((v) => Math.round(v * 1000)));
+    expect(eye).toEqual([20000, 12000, 15000]); // glTF axes: X, Z, -Y
+    await press(page, '1階 B案 平面');
+    expect(await visible(page)).toEqual(['FL-1', 'TB-1', 'WA-1']);
+    expect(await page.evaluate(() => window.__gw.review.view().flat)).toBe(true);
+    expect(await page.evaluate(() => window.__gw.review.find('TA-1'))).toBe(false); // not in this scene
+    // What is seen in the middle of the parallel view is what a click there picks.
+    const at = await page.evaluate(() => { const c = window.__gw.review.camera(); c.updateMatrixWorld(); const p = c.position.clone().set(5.6, 0.7, -3.6).project(c); return [(p.x + 1) / 2 * innerWidth, (1 - p.y) / 2 * innerHeight]; });
+    await page.mouse.click(at[0], at[1]);
+    expect(await page.evaluate(() => window.__gw.review.state().selected)).toBe('TB-1');
+    await press(page, '元の表示');
+    expect(await visible(page)).toEqual(['FL-1', 'TA-1', 'WA-1']);
+    expect(errors).toEqual([]);
+  });
+
+  test('a reference point stays hidden, a floor that is not opened is named, a broken file leaves no buttons', async ({ page }) => {
+    await open(page, []);
+    await give(page, [file('1F'), file('2F')]);
+    await page.locator('#gw-floors button', { hasText: '2F' }).click(); await settled(page);
+    await page.locator('#gw-floors button', { hasText: '1F' }).click(); await settled(page);
+    await press(page, '外観');
+    expect(await visible(page)).not.toContain('RP-2');
+    await give(page, [{ name: 'broken.glb', mimeType: 'model/gltf-binary', buffer: Buffer.from('not a glb') }]);
+    await expect(bar(page)).toBeHidden();
+    await give(page, [file('1F')]);
+    await press(page, '外観');
+    await expect(page.locator('#gw-msg')).toContainText('2Fはまだ開いていません');
+  });
+
+  test('other files have no scene buttons; the baked mode shows what was visible at export', async ({ page }) => {
+    await open(page, ['shape_1F.glb']);
+    await expect(bar(page)).toBeHidden();
+    await give(page, [{ name: 'house.glb', mimeType: 'model/gltf-binary', buffer: lib.scenesGlb('1F') }]);
+    await expect(bar(page)).toBeVisible();
+    await page.evaluate(() => { window.__gw.loaded = false; });
+    await page.locator('#gw-mode').selectOption('baked');
+    await settled(page);
+    await expect(bar(page)).toBeHidden();
+    expect(await page.evaluate(() => [window.__gw.kind, window.__gw.meshes, window.__gw.hidden])).toEqual(['baked', 4, 1]);
+  });
+
+  for (const width of [1440, 1000, 720, 480]) {
+    test(`${width} px wide: VR and the scenes can be pressed`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await open(page, []);
+      await give(page, [file('1F'), file('2F')]);
+      await expect(page.locator('#gw-msg')).toBeHidden({ timeout: 10000 }); // 「読み込みました」 goes away by itself
+      for (const b of [page.locator('#gw-vr'), page.locator('#gw-floors button').first(), bar(page).getByRole('button').first()]) {
+        expect(await b.evaluate((e) => { const r = e.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e && r.right <= innerWidth; })).toBe(true);
+      }
+      const last = bar(page).getByRole('button').last();
+      await last.scrollIntoViewIfNeeded();
+      expect(await last.evaluate((e) => { const r = e.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e; })).toBe(true);
+    });
+  }
+});

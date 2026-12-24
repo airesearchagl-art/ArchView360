@@ -14,7 +14,7 @@ import * as THREE from 'three';
 const toWorld = (p) => new THREE.Vector3(p[0] / 1000, p[2] / 1000, -p[1] / 1000);
 const half = (deg) => Math.tan(THREE.MathUtils.degToRad(deg) / 2);
 
-export const seenIn = (o, at) => !o.scenes || o.scenes.includes(at);
+export const seenIn = (o, at) => !Array.isArray(o.scenes) || o.scenes.includes(at);
 
 // A SketchUp camera as an orbit: around the target, with a turn about the line of sight (roll).
 export function orbitOf(c, fov) {

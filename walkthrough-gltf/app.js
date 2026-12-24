@@ -195,10 +195,11 @@ function toUnlit(src) {
 function prepareModel(root, shape = false, json = null) {
   unlitCache.clear(); bySketchUp = !shape && isSketchUp(json);
   const mats = new Set(); const texs = new Set();
-  let tris = 0; let meshes = 0;
+  let tris = 0; let meshes = 0; let hidden = 0;
   root.traverse((o) => {
     if (!o.isMesh) return;
     meshes++;
+    if (!shape && !review.drawn(o)) { o.visible = false; hidden++; } // a marked glb with scenes, opened as baked: as it was exported
     const g = o.geometry;
     tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
     const convert = shape ? review.material : toUnlit;
@@ -214,7 +215,7 @@ function prepareModel(root, shape = false, json = null) {
   });
   let ktx = 0;
   for (const t of texs) if (t.isCompressedTexture) ktx++;
-  Object.assign(debug, { triangles: Math.round(tris), meshes, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
+  Object.assign(debug, { triangles: Math.round(tris), meshes, hidden, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
   indexFloors();
 }
 // Again when a scene of the shape review shows other things: nobody stands on what is not drawn.
@@ -707,7 +708,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     else showMessage(`読み込みました: ${what}`);
     return true;
   } catch (err) {
-    disposeModel();
+    disposeModel(); review.leave();
     debug.blockedUris = blockedUris.length;
     debug.error = String(err && err.message || err);
     ui.drop.classList.remove('gw-hidden');
