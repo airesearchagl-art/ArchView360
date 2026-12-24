@@ -321,7 +321,8 @@ function buildFloorIndex(meshes) {
 // roofs and open atria), group them by height, take the most common floor
 // level, then the point of that level closest to the level's centre. A start
 // position the user saved, or #start=x,y,z[,yawDeg] in the URL, takes precedence.
-function autoStart(root) {
+// height: only floor points of that storey (m), when several are shown together.
+function autoStart(root, height) {
   const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
   if (!floorIndex) return { x: center.x, y: box.min.y, z: center.z, yaw: 0, auto: 'bbox' };
@@ -339,6 +340,11 @@ function autoStart(root) {
         if (room >= SPEC.minHeadroom) cands.push({ x, y, z, indoor: room <= SPEC.maxHeadroom });
       }
     }
+  }
+  if (height !== undefined) {
+    const near = cands.filter((c) => Math.abs(c.y - height) < 0.35);
+    if (!near.length) return { x: center.x, y: height, z: center.z, yaw: 0, auto: 'level' };
+    cands.splice(0, cands.length, ...near);
   }
   const indoor = cands.filter((c) => c.indoor);
   const pool = indoor.length ? indoor : cands;
@@ -393,6 +399,9 @@ const review = createShapeReview({
 });
 debug.review = review.api;
 
+// The height of a marked floor (m), as its file says.
+const heightOf = (info) => { const l = (info.levels || []).find((x) => x.id === info.level); return l && Number.isFinite(l.fl_mm) ? l.fl_mm / 1000 : undefined; };
+
 // The other floors, drawn together with the shown one (shape review only: a
 // baked floor is too large for that). A floor that fails to load is reported.
 async function addOtherFloors(shown, labels) {
@@ -407,7 +416,7 @@ async function addOtherFloors(shown, labels) {
     const gltf = await parseGlb(buf);
     const info = shapeInfo(gltf);
     if (!info) throw new Error(`${f.label} は形状確認用の glb ではありません`);
-    model.add(gltf.scene);
+    model.add(gltf.scene); f.height = heightOf(info);
     review.addPart(info, gltf.scene, f.label);
   }
 }
@@ -442,7 +451,7 @@ async function readPlain(f, buf, whole = false) {
 // place of the file in the floor list: { std, from }, all with the one model in memory.
 function divide(std, from) {
   const levels = std.levels;
-  floors = levels.length ? levels.map((l, i) => ({ label: l.label, order: i, name: from.name, size: from.size, triangles: l.triangles, std, from })) : [{ ...from, std, from }];
+  floors = levels.length ? levels.map((l, i) => ({ label: l.label, order: i, name: from.name, size: from.size, triangles: l.triangles, height: l.z / 1000, std, from })) : [{ ...from, std, from }];
   current = null;
   // A light model starts with all its floors: where one floor ends is only a guess.
   if (levels.length && std.triangles <= review.limits.triangles) review.preset(levels.map((l) => l.label)); else review.single();
@@ -575,6 +584,31 @@ function setFiles(fileList) {
   setFloorFiles(glbs.map((f) => ({ ...floorInfo(f.name), name: f.name, size: f.size, file: f })));
 }
 
+// Where to start on a floor: the URL, the saved place, or one found in the model.
+function standOn(f, useHash = false) {
+  modelKey = `gw-start:${f.name}:${f.size}${f.std && floors.length > 1 ? `:${f.label}` : ''}`;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
+  const fromUrl = useHash ? startFromHash() : null;
+  startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model, review.together ? f.height : undefined));
+  debug.start = { ...startPose };
+  applyPose(startPose);
+}
+
+// A floor chosen on the VR panel. When it is already shown with the others, the
+// wearer only moves there: the building stays whole and nothing is loaded again.
+function visitFloor(f) {
+  if (switching || !model) return;
+  if (!review.together) { selectFloor(floors.indexOf(f)); return; }
+  if (review.together.has(f.label) && f.height !== undefined) {
+    current = f; debug.currentFloor = f.label;
+    standOn(f); refreshFloorUI();
+    return;
+  }
+  review.single(); current = null; // that floor alone
+  selectFloor(floors.indexOf(f));
+}
+
 async function selectFloor(i) {
   const f = floors[i];
   if (!f || switching) return;
@@ -649,13 +683,8 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     prepareModel(model, !!shape);
     debug.usedExtensions = (plain ? std.usedExtensions : gltf.parser?.json?.extensionsUsed || []).slice();
     debug.fileName = name;
-    modelKey = `gw-start:${name}:${size}${switching.std && floors.length > 1 ? `:${switching.label}` : ''}`;
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
-    const fromUrl = useHash ? startFromHash() : null;
-    startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model));
-    debug.start = { ...startPose };
-    applyPose(startPose);
+    if (shape && !plain) switching.height = heightOf(shape);
+    standOn(switching, useHash);
     if (shape && floors.length > 1) await weighFloors();
     if (shape) review.attach(shape, gltf.scene, switching?.label);
     ui.reset.disabled = false; ui.saveStart.disabled = false;
@@ -1002,7 +1031,7 @@ function xrStep(dt, inp) {
 
   if (edge('right-trigger', !!(r && r.trigger))) {
     if (xrs.hover) {
-      selectFloor(floors.indexOf(xrs.hover.floor));
+      visitFloor(xrs.hover.floor);
     } else if (xrs.aimPoint) {
       // Land so that the eye (not the rig origin) ends up over the aimed point.
       headWorld(_head);

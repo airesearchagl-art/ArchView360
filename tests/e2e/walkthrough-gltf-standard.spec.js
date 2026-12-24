@@ -104,3 +104,22 @@ test('開き方: the baked walkthrough stays the default for other files and can
   expect(await state(page)).toMatchObject({ kind: 'baked', on: false, error: null });
   await expect(page.locator('#gw-msg')).toContainText('圧縮');
 });
+
+test('VR panel: with the whole building shown, each floor button takes the wearer to that floor', async ({ page }) => {
+  const errors = await start(page);
+  await open(page, file('house.glb'));
+  const visit = (label) => page.evaluate(async (l) => {
+    const { sim } = window.__gw; const dt = 1 / 72; const head = { position: [0, 1.7, 0] };
+    for (let i = 0; i < 12; i++) sim.step(dt, { head });
+    const eye = window.__gw.eyeWorld(); const ray = { origin: eye, dir: sim.panelButton(l).map((v, i) => v - eye[i]) };
+    const { hover } = sim.step(dt, { head, right: { ray } });
+    sim.step(dt, { head, right: { ray, trigger: true } }); sim.step(dt, { head });
+    while (window.__gw.loading) await new Promise((r) => setTimeout(r, 20));
+    for (let i = 0; i < 12; i++) sim.step(dt, { head });
+    return { hover, y: Math.round(window.__gw.pose().y * 1000), eye: Math.round(window.__gw.eyeHeight() * 1000), now: window.__gw.currentFloor, shown: window.__gw.review.state().levels };
+  }, label);
+  await page.evaluate(() => window.__gw.sim.begin());
+  for (const [label, y] of [['2F', 3200], ['RF', 6400], ['1F', 0], ['RF', 6400]]) expect(await visit(label)).toEqual({ hover: label, y, eye: 1500, now: label, shown: ['1F', '2F', 'RF'] });
+  await page.evaluate(() => window.__gw.sim.end());
+  expect(errors).toEqual([]);
+});
