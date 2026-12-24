@@ -14,6 +14,7 @@ async function open(page, files) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto('/walkthrough-gltf.html');
   await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  if (!files.length) return errors;
   await page.setInputFiles('#gw-input', files.map(FX));
   await page.waitForFunction(() => window.__gw.loaded || window.__gw.error, null, { timeout: 20000 });
   return errors;
@@ -73,4 +74,51 @@ test('an unmarked glb after a marked one goes back to the baked mode', async ({ 
   await page.waitForFunction(() => window.__gw.loaded && window.__gw.fileName === 'tiny-room.glb');
   await expect(page.locator('#sr')).toBeHidden();
   expect(await page.evaluate(() => [window.__gw.unlitConverted, window.__gw.review.state().on])).toEqual([3, false]);
+});
+
+// One shape placed many times (skp-html-converter 0.4.0 and later): made here by
+// tests/fixtures/make-shared-glb.mjs, four chairs of one shape on a floor.
+test.describe('one shape placed many times', () => {
+  let lib;
+  test.beforeAll(async () => { lib = await import('../fixtures/make-shared-glb.mjs'); });
+  async function openShared(page) {
+    const errors = await open(page, []);
+    await page.setInputFiles('#gw-input', { name: 'chairs_1F.glb', mimeType: 'model/gltf-binary', buffer: lib.sharedGlb() });
+    await page.waitForFunction(() => window.__gw.loaded || window.__gw.error, null, { timeout: 20000 });
+    return errors;
+  }
+
+  test('clicking each copy picks that copy, and only it lights up', async ({ page }) => {
+    const errors = await openShared(page);
+    await page.locator('#sr').getByRole('button', { name: '上', exact: true }).click();
+    for (const { id, bbox_mm: [a, b] } of lib.CHAIRS) {
+      const at = await page.evaluate(([x, y, z]) => {
+        const c = window.__gw.review.camera(); c.updateMatrixWorld();
+        const p = c.position.clone().set(x / 1000, z / 1000, -y / 1000).project(c); const r = document.querySelector('canvas').getBoundingClientRect();
+        return [r.left + ((p.x + 1) / 2) * r.width, r.top + ((1 - p.y) / 2) * r.height];
+      }, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, b[2]]);
+      await page.mouse.click(...at);
+      const { selected, boxes } = await page.evaluate(() => ({ selected: window.__gw.review.state().selected, boxes: window.__gw.review.boxes() }));
+      expect(selected).toBe(id);
+      expect(boxes).toHaveLength(1);
+      [...boxes[0].min, ...boxes[0].max].forEach((v, i) => expect(v).toBeCloseTo([...a, ...b][i], 1));
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test('section, picking on a cut face, category off; ranges in any order, or none', async ({ page }) => {
+    const errors = await openShared(page);
+    const r = await page.evaluate((chairs) => {
+      const api = window.__gw.review; const down = (x, y) => api.ray([x, y, 5000], [x, y, 0]);
+      const over = chairs.map(({ bbox_mm: [a, b] }) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]);
+      api.set({ section: [null, null, 400] });
+      const caps = api.caps()[2]; const cut = over.map((p) => down(...p));
+      api.set({ section: [null, null, null], hidden: ['家具'] });
+      const through = over.map((p) => down(...p).id);
+      return { open: caps.open, areas: caps.faces.filter((f) => f.id.startsWith('CH-')).map((f) => Math.round(f.area)), cut: cut.map((h) => [h.id, Math.round(h.point_mm[2])]), through,
+        wall: api.ray([200, -3000, 1000], [200, 0, 1000]).id, past: api.ray([6750, -3000, 250], [6750, 0, 250]).id };
+    }, lib.CHAIRS);
+    expect(r).toEqual({ open: [], areas: [240000, 240000, 240000, 240000], cut: lib.CHAIRS.map((c) => [c.id, 400]), through: ['FL-1', 'FL-1', 'FL-1', 'FL-1'], wall: 'WA-1', past: 'WA-1' });
+    expect(errors).toEqual([]);
+  });
 });

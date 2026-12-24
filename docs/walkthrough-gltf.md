@@ -83,6 +83,7 @@ Quest 3 では KTX2 の版を勧めます。PNG のままだと、表示時の G
 - 部位の ON/OFF、X・Y・Z の断面。切り口は平らな面でふさぎ、中身が詰まった見え方にします（`section-cap.js`）。形が閉じていない部材はふさげないので、オレンジの線と件数で示します
 - 画像の材質。透過PNGは、穴あき（一部が不透明）と、全体が透けるもの（型ガラスなど）を見分けて描きます
 - 部材を押して ID・部位・階・属性・外形寸法を表示、ID で検索
+- 同じ形を1つだけ持ち、置いた場所ごとにノードを分けた GLB（`skp-html-converter` 0.4.0 以降）も、置いた1つずつを部材として扱う。どの部材かは、点ごとの番号ではなく、ノードの範囲の一覧（`ranges`）で決める
 - 空間（室）の重ね、前の版からの追加・削除・移動・寸法・属性の違いの色分け
 - 「中を歩く」で、今までの歩行と VR に切り替え
 
@@ -107,4 +108,4 @@ SketchUp の「ファイル > エクスポート > 3Dモデル」で書き出し
 
 試験：`tests/e2e/walkthrough-gltf-standard.spec.js`。ファイルは `tests/fixtures/make-standard-glb.mjs`（SketchUp の書き出しの**代役**。本物ではない）で、架空の建物から試験のたびに作ります。
 
-試験（印のある GLB）：`tests/e2e/walkthrough-gltf-shape.spec.js`。試験用の `shape_1F.glb`・`shape_2F.glb` は架空の建物です。
+試験（印のある GLB）：`tests/e2e/walkthrough-gltf-shape.spec.js`。試験用の `shape_1F.glb`・`shape_2F.glb` は架空の建物です。くり返しの部品は `tests/fixtures/make-shared-glb.mjs` で、試験のたびに作ります。

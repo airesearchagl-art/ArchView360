@@ -360,6 +360,13 @@ export function createShapeReview(host) {
 
   // ---- picking
   const ray = new THREE.Raycaster();
+  // Which member a triangle belongs to: from the ranges of the mesh. A mesh that is
+  // placed many times (one shape, a node per place) has no number at its vertices.
+  // Whatever the order of the ranges; undefined for a triangle that is in none of them.
+  function memberAt(o, face) {
+    const range = o.userData.ranges.find(([, start, count]) => face * 3 >= start && face * 3 < start + count);
+    return range && range[0];
+  }
   function pickRay() {
     const hits = [];
     for (const p of parts) for (const o of meshesOf(p)) if (o.visible) hits.push(...ray.intersectObject(o, false).map((h) => ({ ...h, part: p })));
@@ -369,7 +376,8 @@ export function createShapeReview(host) {
     const c = pickCap();
     if (c && (!h || c.distance <= h.distance + 1e-6)) return c;
     if (!h) return null;
-    return { part: h.part, index: Math.round(h.object.geometry.attributes._member.getX(h.face.a)), point: h.point };
+    const index = memberAt(h.object, h.faceIndex);
+    return h.part.info.members[index] ? { part: h.part, index, point: h.point } : null;
   }
   function pickCap() {
     let best = null;

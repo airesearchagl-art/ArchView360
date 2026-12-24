@@ -420,7 +420,7 @@ export async function readStandard(buffer, { name = '', parse } = {}) {
     const root = new THREE.Group(); const T = new THREE.Vector3(); const N = new THREE.Matrix3(); const A = new THREE.Vector3(); const B = new THREE.Vector3();
     const welded = withLines ? mine.map(() => []) : null;
     for (const g of groups.values()) {
-      const pos = new Float32Array(g.vertices * 3); const nor = new Int8Array(g.vertices * 4); const mem = new Float32Array(g.vertices); const uv = g.uv ? new Float32Array(g.vertices * 2) : null;
+      const pos = new Float32Array(g.vertices * 3); const nor = new Int8Array(g.vertices * 4); const uv = g.uv ? new Float32Array(g.vertices * 2) : null;
       const idx = new Uint32Array(g.corners); const ranges = []; let v = 0; let c = 0;
       for (const { index, part, list } of g.items) {
         const start = c; const e = part.matrix.elements; N.getNormalMatrix(part.matrix); const turn = part.volume < 0; const swap = part.mirrored !== turn; const sign = turn ? -1 : 1;
@@ -429,7 +429,6 @@ export async function readStandard(buffer, { name = '', parse } = {}) {
           for (let i = 0; i < n; i++) {
             const x = P[i * 3]; const y = P[i * 3 + 1]; const z = P[i * 3 + 2]; const k = (v + i) * 3;
             pos[k] = e[0] * x + e[4] * y + e[8] * z + e[12] - centre.x; pos[k + 1] = e[1] * x + e[5] * y + e[9] * z + e[13] - centre.y; pos[k + 2] = e[2] * x + e[6] * y + e[10] * z + e[14] - centre.z;
-            mem[v + i] = index;
           }
           for (let i = 0; i < m; i += 3) {
             const a = I ? I[i] : i; const b = I ? I[i + 1] : i + 1; const d = I ? I[i + 2] : i + 2;
@@ -453,7 +452,7 @@ export async function readStandard(buffer, { name = '', parse } = {}) {
         ranges.push([index, start, c - start, index]);
       }
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(nor, 4, true)); geo.setAttribute('_member', new THREE.BufferAttribute(mem, 1));
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(nor, 4, true));
       if (uv) geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
       geo.setIndex(new THREE.BufferAttribute(idx, 1));
       const mesh = new THREE.Mesh(geo, g.material); mesh.userData = { category: g.category, ranges }; mesh.position.copy(centre); root.add(mesh);
