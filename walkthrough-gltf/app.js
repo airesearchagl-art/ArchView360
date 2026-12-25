@@ -337,13 +337,24 @@ function buildFloorIndex(meshes) {
 // level, then the point of that level closest to the level's centre. A start
 // position the user saved, or #start=x,y,z[,yawDeg] in the URL, takes precedence.
 // height: only floor points of that storey (m), when several are shown together.
-function autoStart(root, height) {
+// solids: the model is made of solids (shape review), so a point inside a column or a wall can be told
+// and is left out. Without a ceiling the top of the column would pass for one.
+function autoStart(root, height, solids = false) {
   const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
   if (!floorIndex) return { x: center.x, y: box.min.y, z: center.z, yaw: 0, auto: 'bbox' };
   const { minX, maxX, minZ, maxZ } = floorIndex.bounds;
   const step = Math.max(0.25, Math.max(maxX - minX, maxZ - minZ) / 64);
   const cands = [];
+  const within = (col, i) => { // more solids entered than left below this height, and the next surface is the top of one
+    const y = col[i][0]; let depth = 0;
+    for (let j = 0; j < col.length; j++) {
+      const h = col[j]; if (h[0] > y + 0.05) return depth > 0 && h[1];
+      let twice = false; for (let k = j - 1; k >= 0 && h[0] - col[k][0] < 1e-4; k--) if (col[k][1] === h[1]) twice = true; // on an edge
+      if (!twice) depth += h[1] ? -1 : 1;
+    }
+    return false;
+  };
   for (let x = minX + step / 2; x < maxX; x += step) {
     for (let z = minZ + step / 2; z < maxZ; z += step) {
       const col = floorIndex.column(x, z);
@@ -352,10 +363,12 @@ function autoStart(root, height) {
         if (!isUp) continue;
         let room = Infinity;
         for (let j = i + 1; j < col.length; j++) if (col[j][0] > y + 0.05) { room = col[j][0] - y; break; }
-        if (room >= SPEC.minHeadroom) cands.push({ x, y, z, indoor: room <= SPEC.maxHeadroom });
+        if (room >= SPEC.minHeadroom) cands.push({ x, y, z, indoor: room <= SPEC.maxHeadroom, within: solids && within(col, i) });
       }
     }
   }
+  const free = cands.filter((c) => !c.within);
+  if (free.length) cands.splice(0, cands.length, ...free);
   if (height !== undefined) {
     const near = cands.filter((c) => Math.abs(c.y - height) < 0.35);
     if (!near.length) return { x: center.x, y: height, z: center.z, yaw: 0, auto: 'level' };
@@ -621,7 +634,7 @@ function standOn(f, useHash = false) {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
   const fromUrl = useHash ? startFromHash() : null;
-  startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model, review.together ? f.height : undefined));
+  startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model, review.together ? f.height : undefined, debug.kind !== 'baked'));
   debug.start = { ...startPose };
   applyPose(startPose);
 }

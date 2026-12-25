@@ -98,3 +98,12 @@ test('a reference point with the tag of the furniture: only the point starts off
   expect(await visible(page)).toBe('RP-2 TA-2 TD-2');
   expect(errors).toEqual([]);
 });
+
+test('no ceiling: walking does not start inside a wall', async ({ page }) => {
+  const errors = await open(page);
+  const inside = () => page.evaluate(() => { const { x, y, z } = window.__gw.start; const p = [x * 1000, -z * 1000, y * 1000 + 1600]; return window.__gw.review.members().filter((m) => m.bbox_mm[0].every((v, i) => p[i] > v && p[i] < m.bbox_mm[1][i])).map((m) => m.id); });
+  expect(await inside()).toEqual([]);
+  await floor(page, '2F');
+  expect(await inside()).toEqual([]);
+  expect(errors).toEqual([]);
+});
