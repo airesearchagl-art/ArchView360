@@ -19,6 +19,8 @@ const MIME = {
   '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
+  '.glb': 'model/gltf-binary',
 };
 
 // Resolves a request URL to an absolute path inside ROOT, or null if the

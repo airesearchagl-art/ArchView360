@@ -211,6 +211,11 @@ v2.16.0でVR Runtimeの移植とArchView360本体としてのQuest 3実機確認
 
 ---
 
+## 🚶 焼き込みモデルのウォークスルー（glTF・試行中）
+
+照明を焼き込んだ `.glb` を、パソコンと Quest 3 で歩いて確かめる別ページです（`/walkthrough-gltf`）。
+ファイルは端末の中だけで読み込みます。KTX2・meshopt の圧縮に対応します。使い方は [docs/walkthrough-gltf.md](docs/walkthrough-gltf.md)。
+
 ## 🔀 Viewer / Editor Mode基盤 (v2.21)
 
 ArchView360全体を、閲覧専用の**Viewer**と既存の編集機能を使える**Editor**という2つの**App Mode**に分離しました。**Panorama / Compare / Slider / VRは引き続きView Type（「何を見ているか」）**で、今回のApp Mode（「編集できるか」）とは別軸です。VRを特別扱いせず、ViewerとEditorのどちらからでも既存のVR閲覧機能（Minimapナビゲーション含む）をそのまま利用できます。VR側に新しい編集UIは追加していません。

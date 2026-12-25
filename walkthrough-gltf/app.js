@@ -1,0 +1,992 @@
+// ArchView360 — baked glTF walkthrough (standalone page: walkthrough-gltf.html)
+//
+// Purpose: walk through a light-baked .glb (SketchUp → Blender Cycles bake →
+// glTF) on desktop and on Quest 3 (WebXR), as the "baked" alternative to the
+// 3DGS walkthrough. The model is read from local files only (file picker or
+// drag & drop) and is never uploaded anywhere.
+//
+// Floors: several .glb files can be opened at once (one per floor, e.g.
+// office_1F.glb / office_2F.glb). The floor is taken from the file name
+// ("1F", "B1F"…). Only the shown floor is parsed and kept in memory; switching
+// frees the previous one first, which matters on Quest 3. Floor buttons are in
+// the top bar, and in VR on a small panel on the left controller.
+//
+// Rendering: lighting is already baked into the textures, so every material is
+// shown unlit (MeshBasicMaterial). No lights and no shadows are used, which is
+// the cheapest path on Quest 3.
+//
+// Supported compression: KHR_texture_basisu (KTX2, UASTC / ETC1S) through
+// KTX2Loader, and EXT_meshopt_compression through the meshopt decoder. Draco
+// is not bundled.
+//
+// This page does not touch the panorama viewer (index.html / script.js) or
+// project.json.
+
+import * as THREE from 'three';
+import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
+import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
+
+const SPEC = Object.freeze({
+  eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
+  moveSpeed: 1.4,          // walking speed (m/s)
+  fastFactor: 3,           // Shift on desktop
+  vrFastFactor: 2.5,       // trigger held on the left controller
+  snapTurnDeg: 30,
+  maxStep: 0.30,           // floor following: biggest step up or down (m). Stair risers are at most 0.23 m.
+  moveSubstep: 0.1,        // the floor is checked at least every 0.1 m of travel
+  floorEase: 0.08,         // s: how quickly the view follows a step (stairs)
+  eyeSettle: 3.0,          // s: in VR the eye drifts back to eyeHeight over about this time
+  floorNormalY: 0.7,       // a surface counts as horizontal when |normal.y| is above this
+  minHeadroom: 2.0,        // auto start: free height above the floor (m)
+  maxHeadroom: 6.0,        // auto start: ceiling must be this close (skips roofs and open atria)
+  xrFramebufferScale: 1.0,
+});
+const CALIB_FRAMES = 10;   // VR: frames that set the eye height exactly (session start, floor change, reset)
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('gw-canvas');
+const ui = {
+  input: $('gw-input'), floors: $('gw-floors'), reset: $('gw-reset'), saveStart: $('gw-save-start'), vr: $('gw-vr'),
+  drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'),
+};
+
+// Debug surface for tests (read-only snapshot values).
+const debug = {
+  ready: false, loaded: false, loading: false, error: null, fileName: null, triangles: 0, meshes: 0,
+  materials: 0, textures: 0, ktx2Textures: 0, unlitConverted: 0, start: null, xrSupported: null,
+  usedExtensions: [], floors: [], currentFloor: null, floorStatus: null, floorIndex: null,
+};
+window.__gw = debug;
+
+// ---------------------------------------------------------------- renderer
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setFramebufferScaleFactor(SPEC.xrFramebufferScale);
+renderer.xr.setFoveation(1);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x202020);
+
+// rig  = the point on the floor under the eye + the turn (yaw).
+// lift = VR only: raises or lowers the tracked space so the eye is eyeHeight
+//        above the floor whatever the wearer's own height (0 on desktop).
+// camera = the eye: eyeHeight + pitch on desktop, the headset pose in VR.
+const rig = new THREE.Group();
+scene.add(rig);
+const lift = new THREE.Group();
+rig.add(lift);
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 500);
+camera.position.set(0, SPEC.eyeHeight, 0);
+lift.add(camera);
+
+// Aim marker for VR teleport.
+const marker = new THREE.Mesh(
+  new THREE.RingGeometry(0.18, 0.24, 32).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0.85, depthTest: false }),
+);
+marker.visible = false;
+marker.renderOrder = 999;
+scene.add(marker);
+
+// ---------------------------------------------------------------- loaders
+// A glb is read from memory, so it never needs the network: any uri inside it
+// other than data: / blob: (e.g. an image at https://...) is not fetched. Only
+// the KTX2 transcoder, which ships with this page, may be loaded by URL.
+const TRANSCODER = new URL('../vendor/three-addons/libs/basis/', import.meta.url).href;
+const blockedUris = [];
+const loadManager = new THREE.LoadingManager();
+loadManager.setURLModifier((url) => {
+  if (/^(data|blob):/i.test(url) || url.startsWith(TRANSCODER)) return url;
+  blockedUris.push(url);
+  return 'data:,'; // an empty resource: that part fails to load, nothing is requested
+});
+const ktx2 = new KTX2Loader(loadManager).setTranscoderPath(TRANSCODER);
+ktx2.detectSupport(renderer);
+const gltfLoader = new GLTFLoader(loadManager);
+gltfLoader.setKTX2Loader(ktx2);
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+
+let model = null;          // THREE.Group of the loaded glb
+let floorMeshes = [];      // opaque meshes: floors for raycasts and the floor index
+let floorIndex = null;     // grid of horizontal triangles (see buildFloorIndex)
+let modelKey = null;       // localStorage key for the saved start position
+let startPose = null;      // { x, y, z, yaw }: the eye's x/z, the floor's y, the view's yaw
+const state = { floorY: 0, floorStatus: null, simXr: false };
+
+function showMessage(text, isError = false, ms = 4000) {
+  ui.msg.textContent = text;
+  ui.msg.className = isError ? 'gw-error' : '';
+  ui.msg.style.display = 'block';
+  clearTimeout(showMessage.t);
+  if (ms) showMessage.t = setTimeout(() => { ui.msg.style.display = 'none'; }, ms);
+}
+
+function disposeModel() {
+  if (!model) return;
+  scene.remove(model);
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    o.geometry?.dispose();
+    for (const m of [].concat(o.material)) {
+      for (const k of ['map', 'alphaMap', 'emissiveMap', 'aoMap', 'lightMap']) m[k]?.dispose?.();
+      m.dispose();
+    }
+  });
+  model = null;
+  floorMeshes = [];
+  floorIndex = null;
+  // The cache holds the floor's materials and textures: drop it now, so they can
+  // be freed while the next floor is parsed (and after a failed load).
+  unlitCache.clear();
+}
+
+// Lighting is baked, so show each material unlit. The baked image may sit in
+// baseColorTexture or emissiveTexture depending on how the bake was exported.
+const unlitCache = new Map();
+debug.unlitCached = () => unlitCache.size;
+function toUnlit(src) {
+  if (src.isMeshBasicMaterial) return src;
+  if (unlitCache.has(src)) return unlitCache.get(src);
+  const map = src.map || src.emissiveMap || null;
+  let color;
+  if (src.map) color = src.color.clone();
+  else if (src.emissiveMap) color = new THREE.Color(1, 1, 1);
+  else if (src.emissive && (src.emissive.r + src.emissive.g + src.emissive.b) > 0
+           && (src.color.r + src.color.g + src.color.b) < 1e-3) color = src.emissive.clone();
+  else color = src.color.clone();
+  const dst = new THREE.MeshBasicMaterial({
+    name: src.name, map, color,
+    transparent: src.transparent, opacity: src.opacity, alphaTest: src.alphaTest,
+    side: src.side, depthWrite: src.depthWrite, vertexColors: src.vertexColors,
+  });
+  if (src.alphaMap) dst.alphaMap = src.alphaMap;
+  // Only the textures move over; free the PBR material itself.
+  src.dispose();
+  unlitCache.set(src, dst);
+  debug.unlitConverted++;
+  return dst;
+}
+
+function prepareModel(root) {
+  unlitCache.clear();
+  const mats = new Set(); const texs = new Set();
+  let tris = 0; let meshes = 0;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    meshes++;
+    const g = o.geometry;
+    tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+    o.material = Array.isArray(o.material) ? o.material.map(toUnlit) : toUnlit(o.material);
+    let opaque = true;
+    for (const m of [].concat(o.material)) {
+      mats.add(m);
+      if (m.map) texs.add(m.map);
+      if (m.transparent && m.opacity < 0.99) opaque = false;
+    }
+    o.frustumCulled = true;
+    if (opaque) floorMeshes.push(o);
+  });
+  let ktx = 0;
+  for (const t of texs) if (t.isCompressedTexture) ktx++;
+  Object.assign(debug, { triangles: Math.round(tris), meshes, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
+  const t0 = performance.now();
+  floorIndex = buildFloorIndex(floorMeshes);
+  debug.floorIndex = floorIndex && { triangles: floorIndex.count, cell: floorIndex.cell, ms: Math.round(performance.now() - t0) };
+}
+
+// ---------------------------------------------------------------- floor index
+// The floor under the eye is checked every frame while walking. A baked
+// building has a few hundred thousand triangles in a few large meshes, so
+// raycasting the meshes would cost tens of ms on Quest 3. Instead, the
+// horizontal triangles (|normal.y| > floorNormalY, opaque meshes only) are put
+// once into a 2D grid; a query then tests only the triangles of one cell.
+function buildFloorIndex(meshes) {
+  const a = new THREE.Vector3(); const b = new THREE.Vector3(); const c = new THREE.Vector3();
+  const ab = new THREE.Vector3(); const ac = new THREE.Vector3(); const n = new THREE.Vector3();
+  let tri = new Float32Array(9 * 1024); let up = new Uint8Array(1024); let count = 0;
+  for (const mesh of meshes) {
+    const g = mesh.geometry; const pos = g.attributes.position;
+    if (!pos) continue;
+    const idx = g.index; const nTri = Math.floor((idx ? idx.count : pos.count) / 3);
+    const mw = mesh.matrixWorld; const mirror = mw.determinant() < 0 ? -1 : 1;
+    for (let t = 0; t < nTri; t++) {
+      const k = 3 * t;
+      a.fromBufferAttribute(pos, idx ? idx.getX(k) : k).applyMatrix4(mw);
+      b.fromBufferAttribute(pos, idx ? idx.getX(k + 1) : k + 1).applyMatrix4(mw);
+      c.fromBufferAttribute(pos, idx ? idx.getX(k + 2) : k + 2).applyMatrix4(mw);
+      n.crossVectors(ab.subVectors(b, a), ac.subVectors(c, a));
+      const len = n.length();
+      if (len < 1e-12) continue;
+      const ny = mirror * n.y / len;
+      if (Math.abs(ny) <= SPEC.floorNormalY) continue;
+      if (count === up.length) {
+        const t2 = new Float32Array(tri.length * 2); t2.set(tri); tri = t2;
+        const u2 = new Uint8Array(up.length * 2); u2.set(up); up = u2;
+      }
+      const o = count * 9;
+      tri[o] = a.x; tri[o + 1] = a.y; tri[o + 2] = a.z;
+      tri[o + 3] = b.x; tri[o + 4] = b.y; tri[o + 5] = b.z;
+      tri[o + 6] = c.x; tri[o + 7] = c.y; tri[o + 8] = c.z;
+      up[count] = ny > 0 ? 1 : 0;
+      count++;
+    }
+  }
+  if (!count) return null;
+  let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+  for (let i = 0; i < count * 9; i += 3) {
+    const x = tri[i]; const z = tri[i + 2];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  let cell = Math.min(4, Math.max(0.5, Math.sqrt(Math.max((maxX - minX) * (maxZ - minZ), 1) / 65536)));
+  let nx; let nz; let start; let items;
+  for (;;) {
+    nx = Math.floor((maxX - minX) / cell) + 1; nz = Math.floor((maxZ - minZ) / cell) + 1;
+    start = new Uint32Array(nx * nz + 1);
+    let total = 0;
+    const span = (t, cb) => {
+      const o = t * 9;
+      const x0 = Math.min(tri[o], tri[o + 3], tri[o + 6]); const x1 = Math.max(tri[o], tri[o + 3], tri[o + 6]);
+      const z0 = Math.min(tri[o + 2], tri[o + 5], tri[o + 8]); const z1 = Math.max(tri[o + 2], tri[o + 5], tri[o + 8]);
+      const i0 = Math.floor((x0 - minX) / cell); const i1 = Math.floor((x1 - minX) / cell);
+      const j0 = Math.floor((z0 - minZ) / cell); const j1 = Math.floor((z1 - minZ) / cell);
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) cb(j * nx + i);
+    };
+    for (let t = 0; t < count; t++) span(t, (k) => { start[k + 1]++; total++; });
+    if (total > 16e6 && cell < 64) { cell *= 2; continue; }
+    for (let k = 0; k < nx * nz; k++) start[k + 1] += start[k];
+    items = new Uint32Array(total);
+    const fill = start.slice(0, nx * nz);
+    for (let t = 0; t < count; t++) span(t, (k) => { items[fill[k]++] = t; });
+    break;
+  }
+  // y of triangle t at (x, z), or NaN when (x, z) is outside it.
+  const yAt = (t, x, z) => {
+    const o = t * 9;
+    const ax = tri[o]; const az = tri[o + 2];
+    const v0x = tri[o + 3] - ax; const v0z = tri[o + 5] - az;
+    const v1x = tri[o + 6] - ax; const v1z = tri[o + 8] - az;
+    const px = x - ax; const pz = z - az;
+    const den = v0x * v1z - v1x * v0z;
+    if (Math.abs(den) < 1e-12) return NaN;
+    const u = (px * v1z - v1x * pz) / den; const v = (v0x * pz - px * v0z) / den;
+    if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) return NaN;
+    return tri[o + 1] + u * (tri[o + 4] - tri[o + 1]) + v * (tri[o + 7] - tri[o + 1]);
+  };
+  const each = (x, z, cb) => {
+    const i = Math.floor((x - minX) / cell); const j = Math.floor((z - minZ) / cell);
+    if (i < 0 || j < 0 || i >= nx || j >= nz) return;
+    const k = j * nx + i;
+    for (let e = start[k]; e < start[k + 1]; e++) {
+      const t = items[e]; const y = yAt(t, x, z);
+      if (y === y) cb(y, up[t] === 1);
+    }
+  };
+  return {
+    count, cell, bounds: { minX, maxX, minZ, maxZ },
+    // Highest upward-facing surface at (x, z) with lo <= y <= hi, or null.
+    highestUp(x, z, lo, hi) {
+      let best = null;
+      each(x, z, (y, isUp) => { if (isUp && y >= lo && y <= hi && (best === null || y > best)) best = y; });
+      return best;
+    },
+    // Every horizontal surface at (x, z), lowest first: [y, facesUp].
+    column(x, z) {
+      const out = [];
+      each(x, z, (y, isUp) => out.push([y, isUp]));
+      return out.sort((p, q) => p[0] - q[0]);
+    },
+  };
+}
+
+// Pick a floor point to start on: sample a grid of columns over the model,
+// keep indoor floor points (a ceiling between 2 m and 6 m above, which skips
+// roofs and open atria), group them by height, take the most common floor
+// level, then the point of that level closest to the level's centre. A start
+// position the user saved, or #start=x,y,z[,yawDeg] in the URL, takes precedence.
+function autoStart(root) {
+  const box = new THREE.Box3().setFromObject(root);
+  const center = box.getCenter(new THREE.Vector3());
+  if (!floorIndex) return { x: center.x, y: box.min.y, z: center.z, yaw: 0, auto: 'bbox' };
+  const { minX, maxX, minZ, maxZ } = floorIndex.bounds;
+  const step = Math.max(0.25, Math.max(maxX - minX, maxZ - minZ) / 64);
+  const cands = [];
+  for (let x = minX + step / 2; x < maxX; x += step) {
+    for (let z = minZ + step / 2; z < maxZ; z += step) {
+      const col = floorIndex.column(x, z);
+      for (let i = 0; i < col.length; i++) {
+        const [y, isUp] = col[i];
+        if (!isUp) continue;
+        let room = Infinity;
+        for (let j = i + 1; j < col.length; j++) if (col[j][0] > y + 0.05) { room = col[j][0] - y; break; }
+        if (room >= SPEC.minHeadroom) cands.push({ x, y, z, indoor: room <= SPEC.maxHeadroom });
+      }
+    }
+  }
+  const indoor = cands.filter((c) => c.indoor);
+  const pool = indoor.length ? indoor : cands;
+  if (!pool.length) return { x: center.x, y: box.min.y, z: center.z, yaw: 0, auto: 'bbox' };
+  const bucket = (v) => Math.round(v / 0.25);
+  const counts = new Map();
+  for (const p of pool) counts.set(bucket(p.y), (counts.get(bucket(p.y)) || 0) + 1);
+  let best = null; let bestN = -1;
+  for (const [k, n] of counts) if (n > bestN) { best = k; bestN = n; }
+  const level = pool.filter((p) => bucket(p.y) === best);
+  const cx = level.reduce((s, p) => s + p.x, 0) / level.length;
+  const cz = level.reduce((s, p) => s + p.z, 0) / level.length;
+  level.sort((p, q) => (p.x - cx) ** 2 + (p.z - cz) ** 2 - ((q.x - cx) ** 2 + (q.z - cz) ** 2));
+  const p = level[0];
+  return { x: p.x, y: p.y, z: p.z, yaw: 0, auto: 'floor' };
+}
+
+// #start=x,y,z[,yawDeg] in glTF metres (y up), e.g. from a known camera position.
+// A broken value (bad percent-encoding, empty or non-numeric parts, far out of
+// range) is ignored, so the file still opens at its automatic start.
+const START_LIMIT = 1e5; // metres
+function startFromHash() {
+  const m = /(?:^#|&)start=([^&]+)/.exec(location.hash);
+  if (!m) return null;
+  let parts;
+  try { parts = decodeURIComponent(m[1]).split(','); } catch { return null; }
+  if (parts.length < 3 || parts.length > 4 || parts.some((s) => s.trim() === '')) return null;
+  const v = parts.map(Number);
+  if (v.some((n) => !Number.isFinite(n) || Math.abs(n) > START_LIMIT)) return null;
+  return { x: v[0], y: v[1], z: v[2], yaw: THREE.MathUtils.degToRad(v.length > 3 ? v[3] : 0), auto: 'url' };
+}
+
+// ---------------------------------------------------------------- pose helpers
+const _up = new THREE.Vector3(0, 1, 0);
+const _head = new THREE.Vector3();
+const _q = new THREE.Quaternion();
+const _e = new THREE.Euler();
+
+const xrActive = () => renderer.xr.isPresenting || state.simXr;
+
+// The eye in world space, from the rig as it is now and the last head pose.
+function headWorld(target) {
+  return target.copy(camera.position).add(lift.position).applyQuaternion(rig.quaternion).add(rig.position);
+}
+// Yaw of where the eye looks: the rig's turn plus the headset's own yaw.
+function viewYaw() {
+  _q.copy(rig.quaternion).multiply(camera.quaternion);
+  return _e.setFromQuaternion(_q, 'YXZ').y;
+}
+const headYaw = () => _e.setFromQuaternion(camera.quaternion, 'YXZ').y;
+
+// Follow the floor under the eye: the highest upward-facing surface within
+// maxStep above or below the current floor. When there is none (a bigger
+// step, an atrium, a hole, a glass floor, outside the model), the height is
+// kept and walking goes on: nothing blocks and nothing drops.
+function settleFloor() {
+  if (!floorIndex) return;
+  headWorld(_head);
+  const y = floorIndex.highestUp(_head.x, _head.z, state.floorY - SPEC.maxStep, state.floorY + SPEC.maxStep);
+  if (y === null) state.floorStatus = 'none';
+  else { state.floorY = y; state.floorStatus = 'ok'; }
+}
+
+function walk(dx, dz) {
+  const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / SPEC.moveSubstep));
+  for (let i = 0; i < n; i++) {
+    rig.position.x += dx / n; rig.position.z += dz / n;
+    settleFloor();
+  }
+}
+
+function easeHeight(dt) {
+  const d = state.floorY - rig.position.y;
+  rig.position.y = Math.abs(d) < 1e-4 ? state.floorY : rig.position.y + d * (1 - Math.exp(-dt / SPEC.floorEase));
+}
+
+// Stand at p: the eye over (p.x, p.z), looking towards p.yaw, on the floor p.y.
+function applyPose(p) {
+  const xr = xrActive();
+  rig.rotation.set(0, (p.yaw || 0) - (xr ? headYaw() : 0), 0);
+  rig.position.set(p.x, p.y, p.z);
+  if (xr) {
+    headWorld(_head);
+    rig.position.x += p.x - _head.x; rig.position.z += p.z - _head.z;
+    xrs.calib = CALIB_FRAMES;
+  } else {
+    camera.rotation.set(0, 0, 0);
+  }
+  state.floorY = p.y;
+  settleFloor();
+  rig.position.y = state.floorY;
+}
+
+function currentPose() {
+  const h = headWorld(new THREE.Vector3());
+  return { x: h.x, y: state.floorY, z: h.z, yaw: viewYaw() };
+}
+
+// ---------------------------------------------------------------- floors (files)
+// One entry per opened file: { label, order, name, size, file | buffer }.
+let floors = [];
+let current = null;        // the entry shown now
+let switching = null;      // the entry being loaded
+let queued = null;         // files picked while a floor was loading: shown when it is done
+
+function floorInfo(name) {
+  const stem = name.replace(/\.glb$/i, '');
+  const m = /(?:^|[^A-Za-z0-9])(B?)(\d{1,3})F(?![A-Za-z0-9])/i.exec(stem);
+  if (!m) return { label: stem, order: null };
+  const n = Number(m[2]);
+  return { label: `${m[1].toUpperCase()}${n}F`, order: m[1] ? -n : n };
+}
+
+function sortFloors(list) {
+  const seen = new Map();
+  for (const f of list) seen.set(f.label, (seen.get(f.label) || 0) + 1);
+  for (const f of list) {
+    if (seen.get(f.label) > 1) { f.label = f.name.replace(/\.glb$/i, ''); f.order = null; }
+  }
+  const numbered = list.filter((f) => f.order !== null).sort((p, q) => p.order - q.order);
+  return numbered.concat(list.filter((f) => f.order === null));
+}
+
+// Opening one more file whose name has a floor adds or replaces that floor
+// (so floors can also be opened one at a time); anything else replaces the list.
+function setFloorFiles(entries) {
+  if (!entries.length) return;
+  let pick;
+  if (entries.length === 1 && entries[0].order !== null && floors.length && floors.every((f) => f.order !== null)) {
+    const e = entries[0];
+    floors = sortFloors(floors.filter((f) => f.label !== e.label).concat(e));
+    if (current && current.label === e.label) current = null;
+    pick = e;
+  } else {
+    floors = sortFloors(entries);
+    current = null;
+    pick = floors[0];
+  }
+  debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
+  buildPanel();
+  refreshFloorUI();
+  if (switching) queued = pick; else selectFloor(floors.indexOf(pick));
+}
+
+function setFiles(fileList) {
+  const files = [...(fileList || [])];
+  const glbs = files.filter((f) => /\.glb$/i.test(f.name));
+  if (!glbs.length) {
+    if (files.length) showMessage('glb ファイル（1つのファイルにまとまった glTF）を選んでください。', true);
+    return;
+  }
+  setFloorFiles(glbs.map((f) => ({ ...floorInfo(f.name), name: f.name, size: f.size, file: f })));
+}
+
+async function selectFloor(i) {
+  const f = floors[i];
+  if (!f || switching) return;
+  if (f === current && model) { if (startPose) applyPose(startPose); return; }
+  switching = f; debug.loading = true; refreshFloorUI();
+  try {
+    const buf = f.buffer || await f.file.arrayBuffer();
+    current = (await loadArrayBuffer(buf, f.name, f.size, floors.length === 1)) ? f : null;
+  } catch (err) {
+    debug.error = String(err && err.message || err);
+    showMessage(`読み込めませんでした: ${debug.error}`, true, 0);
+    current = null;
+  } finally {
+    switching = null; debug.loading = false;
+    if (current && !floors.includes(current)) current = null;
+    debug.currentFloor = current ? current.label : null;
+    refreshFloorUI();
+  }
+  if (queued) { const q = queued; queued = null; selectFloor(floors.indexOf(q)); }
+}
+
+function refreshFloorUI() {
+  ui.floors.hidden = floors.length < 2;
+  ui.floors.replaceChildren(...floors.map((f, i) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.textContent = f.label; b.title = f.name;
+    b.setAttribute('aria-pressed', String(f === current));
+    if (f === current) b.classList.add('gw-primary');
+    b.disabled = !!switching;
+    b.addEventListener('click', () => selectFloor(i));
+    return b;
+  }));
+  paintPanel();
+}
+
+// ---------------------------------------------------------------- loading
+async function loadArrayBuffer(buf, name, size, useHash) {
+  ui.drop.classList.add('gw-hidden');
+  const what = floors.length > 1 && switching ? `${switching.label}（${name}）` : name;
+  showMessage(`読み込み中: ${what}`, false, 0);
+  debug.loaded = false; debug.error = null; debug.unlitConverted = 0;
+  blockedUris.length = 0; debug.blockedUris = 0;
+  // Free the floor shown so far before parsing the next one (memory on Quest 3).
+  disposeModel();
+  const blockedNote = () => (blockedUris.length ? `（glb の中の外部参照 ${blockedUris.length} 件は読み込んでいません）` : '');
+  try {
+    const gltf = await new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+    debug.blockedUris = blockedUris.length;
+    model = gltf.scene;
+    scene.add(model);
+    model.updateMatrixWorld(true);
+    prepareModel(model);
+    debug.usedExtensions = (gltf.parser?.json?.extensionsUsed || []).slice();
+    debug.fileName = name;
+    modelKey = `gw-start:${name}:${size}`;
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
+    const fromUrl = useHash ? startFromHash() : null;
+    startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model));
+    debug.start = { ...startPose };
+    applyPose(startPose);
+    ui.reset.disabled = false; ui.saveStart.disabled = false;
+    debug.loaded = true;
+    if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
+    else showMessage(`読み込みました: ${what}`);
+    return true;
+  } catch (err) {
+    disposeModel();
+    debug.blockedUris = blockedUris.length;
+    debug.error = String(err && err.message || err);
+    ui.drop.classList.remove('gw-hidden');
+    ui.reset.disabled = true; ui.saveStart.disabled = true;
+    showMessage(`読み込めませんでした: ${debug.error}${blockedNote()}`, true, 0);
+    return false;
+  }
+}
+
+ui.input.addEventListener('change', () => { setFiles(ui.input.files); ui.input.value = ''; });
+window.addEventListener('dragover', (e) => { e.preventDefault(); ui.drop.classList.add('gw-over'); });
+window.addEventListener('dragleave', () => ui.drop.classList.remove('gw-over'));
+window.addEventListener('drop', (e) => {
+  e.preventDefault(); ui.drop.classList.remove('gw-over');
+  setFiles(e.dataTransfer?.files);
+});
+
+// ?src=relative/path.glb — files on this site only (used by tests). The check is
+// made on the URL as the browser resolves it, not on the text: '/\host', '\\host',
+// a leading space or tab and the like all resolve to another site.
+(function loadFromQuery() {
+  const src = new URLSearchParams(location.search).get('src');
+  if (!src) return;
+  let url = null;
+  try { url = new URL(src, location.href); } catch { url = null; }
+  if (!url || url.origin !== location.origin || !/^https?:$/.test(url.protocol)) {
+    showMessage('src には同じサイト内の相対パスだけを指定できます。', true, 0);
+    return;
+  }
+  // redirect: 'error' — a same-site path that redirects elsewhere must not be followed.
+  fetch(url, { redirect: 'error' }).then((r) => {
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    return r.arrayBuffer().then((b) => {
+      let name = url.pathname.split('/').pop();
+      try { name = decodeURIComponent(name); } catch { /* keep it encoded */ }
+      setFloorFiles([{ ...floorInfo(name), name, size: b.byteLength, buffer: b }]);
+    });
+  }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
+})();
+
+ui.reset.addEventListener('click', () => { if (startPose) applyPose(startPose); });
+ui.saveStart.addEventListener('click', () => {
+  if (!modelKey) return;
+  startPose = currentPose();
+  try { localStorage.setItem(modelKey, JSON.stringify(startPose)); } catch { /* private mode */ }
+  debug.start = { ...startPose, auto: 'saved' };
+  showMessage('今の位置と向きを、このファイルの開始位置にしました（この端末のみ）。');
+});
+
+// ---------------------------------------------------------------- desktop input
+const keys = new Set();
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight']);
+window.addEventListener('keydown', (e) => { if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); } });
+window.addEventListener('keyup', (e) => keys.delete(e.code));
+window.addEventListener('blur', () => keys.clear());
+
+let drag = null;
+canvas.addEventListener('pointerdown', (e) => {
+  if (renderer.xr.isPresenting) return;
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing';
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (!drag || drag.id !== e.pointerId) return;
+  const dx = e.clientX - drag.x; const dy = e.clientY - drag.y;
+  drag.x = e.clientX; drag.y = e.clientY;
+  rig.rotation.y += dx * 0.004;
+  camera.rotation.x = THREE.MathUtils.clamp(camera.rotation.x + dy * 0.004, -1.4, 1.4);
+});
+const endDrag = (e) => { if (drag && drag.id === e.pointerId) { drag = null; canvas.style.cursor = 'grab'; } };
+canvas.addEventListener('pointerup', endDrag);
+canvas.addEventListener('pointercancel', endDrag);
+
+const raycaster = new THREE.Raycaster();
+const _n = new THREE.Vector3();
+const _nm = new THREE.Matrix3();
+function worldNormal(hit) {
+  if (!hit.face) return null;
+  _nm.getNormalMatrix(hit.object.matrixWorld);
+  return _n.copy(hit.face.normal).applyMatrix3(_nm).normalize();
+}
+
+canvas.addEventListener('dblclick', (e) => {
+  if (!model) return;
+  const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
+  const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+  const n = hit && worldNormal(hit);
+  if (hit && n && n.y > SPEC.floorNormalY) {
+    rig.position.set(hit.point.x, hit.point.y, hit.point.z);
+    state.floorY = hit.point.y;
+  }
+});
+
+window.addEventListener('resize', () => {
+  if (renderer.xr.isPresenting) return;
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const _fwd = new THREE.Vector3();
+const _right = new THREE.Vector3();
+const _move = new THREE.Vector3();
+
+function desktopMove(dt) {
+  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+  const s = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  if (!f && !s) return false;
+  const speed = SPEC.moveSpeed * (keys.has('ShiftLeft') || keys.has('ShiftRight') ? SPEC.fastFactor : 1);
+  _fwd.set(-Math.sin(rig.rotation.y), 0, -Math.cos(rig.rotation.y));
+  _right.set(-_fwd.z, 0, _fwd.x);
+  _move.set(0, 0, 0).addScaledVector(_fwd, f).addScaledVector(_right, s).normalize();
+  walk(_move.x * speed * dt, _move.z * speed * dt);
+  return true;
+}
+
+// ---------------------------------------------------------------- VR floor panel
+// A small panel above the left controller (floating in front of the user
+// until the left controller connects): one button per floor. Point at a
+// button with the right controller and pull the right trigger.
+const panel = new THREE.Group();
+panel.visible = false;
+lift.add(panel);
+const PANEL_FLOAT = { pos: [0, 1.1, -0.5], rotX: 0 };
+const PANEL_ON_HAND = { pos: [0, 0.07, -0.03], rotX: -0.5 };
+function placePanel(parent, at) {
+  parent.add(panel);
+  panel.position.fromArray(at.pos); panel.rotation.set(at.rotX, 0, 0);
+}
+placePanel(lift, PANEL_FLOAT);
+
+const BTN = { w: 0.055, h: 0.038, gap: 0.008, perRow: 4, titleH: 0.024, pxPerM: 4096 };
+let panelButtons = [];     // { mesh, label (canvas plane), floor }
+let panelTitle = null;
+let panelKey = '';
+
+function labelPlane(w, h, order) {
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(w * BTN.pxPerM); cv.height = Math.round(h * BTN.pxPerM);
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
+    map: tex, transparent: true, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+  }));
+  mesh.renderOrder = order;
+  return { mesh, cv, ctx: cv.getContext('2d'), tex };
+}
+
+function paintPlane(p, text, bg, size = 0.5) {
+  const { ctx, cv } = p;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = bg;
+  const r = cv.height * 0.18;
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(2, 2, cv.width - 4, cv.height - 4, r); else ctx.rect(2, 2, cv.width - 4, cv.height - 4);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = `600 ${Math.round(cv.height * size)}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText(text, cv.width / 2, cv.height / 2 + 1, cv.width - 8);
+  p.tex.needsUpdate = true;
+}
+
+function buildPanel() {
+  for (const o of [...panel.children]) {
+    panel.remove(o); o.geometry.dispose(); o.material.map?.dispose(); o.material.dispose();
+  }
+  panelButtons = []; panelTitle = null; panelKey = '';
+  if (floors.length < 2) return;
+  const cols = Math.min(BTN.perRow, floors.length); const rows = Math.ceil(floors.length / BTN.perRow);
+  const width = cols * BTN.w + (cols - 1) * BTN.gap;
+  const bgW = width + 2 * BTN.gap; const bgH = BTN.titleH + rows * (BTN.h + BTN.gap) + 2 * BTN.gap;
+  const bg = new THREE.Mesh(new THREE.PlaneGeometry(bgW, bgH), new THREE.MeshBasicMaterial({
+    color: 0x0b1220, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, side: THREE.DoubleSide,
+  }));
+  bg.renderOrder = 1000;
+  panel.add(bg);
+  panelTitle = labelPlane(bgW - 2 * BTN.gap, BTN.titleH, 1001);
+  panelTitle.mesh.position.set(0, bgH / 2 - BTN.gap - BTN.titleH / 2, 0);
+  panel.add(panelTitle.mesh);
+  floors.forEach((f, i) => {
+    const p = labelPlane(BTN.w, BTN.h, 1001);
+    const col = i % BTN.perRow; const row = Math.floor(i / BTN.perRow);
+    p.mesh.position.set(-width / 2 + BTN.w / 2 + col * (BTN.w + BTN.gap),
+      bgH / 2 - 2 * BTN.gap - BTN.titleH - BTN.h / 2 - row * (BTN.h + BTN.gap), 0);
+    panel.add(p.mesh);
+    panelButtons.push({ ...p, floor: f });
+  });
+  paintPanel();
+}
+
+function paintPanel() {
+  if (!panelTitle) return;
+  const hover = xrs.hover && xrs.hover.floor;
+  const key = [current?.label, switching?.label, hover?.label, floors.length].join('|');
+  if (key === panelKey) return;
+  panelKey = key;
+  paintPlane(panelTitle, switching ? `読み込み中: ${switching.label}` : '階を選ぶ（右トリガー）', 'rgba(0,0,0,0)', 0.62);
+  for (const b of panelButtons) {
+    const bg = b.floor === switching ? '#b45309' : b.floor === current ? '#2563eb' : b.floor === hover ? '#475569' : '#1f2937';
+    paintPlane(b, b.floor.label, bg);
+  }
+}
+
+function panelHit(ray) {
+  if (!panel.visible || !panelButtons.length) return null;
+  panel.updateWorldMatrix(true, true);
+  raycaster.set(ray.origin, ray.dir); raycaster.far = 5;
+  const hit = raycaster.intersectObjects(panelButtons.map((b) => b.mesh), false)[0];
+  if (!hit) return null;
+  return { floor: panelButtons.find((b) => b.mesh === hit.object).floor, distance: hit.distance };
+}
+
+// Pointer line from the right controller, shown while it points at the panel.
+const pointer = new THREE.Line(
+  new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]),
+  new THREE.LineBasicMaterial({ color: 0x93c5fd, transparent: true, depthTest: false }),
+);
+pointer.visible = false;
+pointer.renderOrder = 1002;
+
+// ---------------------------------------------------------------- WebXR
+const controllers = [0, 1].map((i) => {
+  const c = renderer.xr.getController(i);
+  c.userData.handedness = null;
+  c.addEventListener('connected', (e) => {
+    c.userData.handedness = e.data.handedness; c.userData.gamepad = e.data.gamepad;
+    if (e.data.handedness === 'left') placePanel(c, PANEL_ON_HAND);
+    if (e.data.handedness === 'right') c.add(pointer);
+  });
+  c.addEventListener('disconnected', () => {
+    if (panel.parent === c) placePanel(lift, PANEL_FLOAT);
+    if (pointer.parent === c) c.remove(pointer);
+    c.userData.handedness = null; c.userData.gamepad = null;
+  });
+  lift.add(c);
+  return c;
+});
+// calib: frames left that set the eye height exactly; prev: last button states.
+const xrs = { calib: 0, snapArmed: true, prev: {}, aimClock: 0, aimPoint: null, hover: null };
+
+if (navigator.xr && navigator.xr.isSessionSupported) {
+  navigator.xr.isSessionSupported('immersive-vr').then((ok) => {
+    debug.xrSupported = !!ok;
+    ui.vr.disabled = !ok;
+    if (!ok) ui.vr.title = 'このブラウザはVR表示に対応していません';
+  }).catch(() => { debug.xrSupported = false; });
+} else {
+  debug.xrSupported = false;
+  ui.vr.title = 'このブラウザはVR表示に対応していません';
+}
+
+function beginXrView() {
+  camera.position.set(0, 0, 0); camera.rotation.set(0, 0, 0);
+  xrs.calib = CALIB_FRAMES; xrs.prev = {}; xrs.snapArmed = true;
+}
+// Back to the desktop view, keeping where the eye was and where it looked.
+function endXrView() {
+  const h = headWorld(new THREE.Vector3()); const yaw = viewYaw();
+  lift.position.y = 0;
+  camera.position.set(0, SPEC.eyeHeight, 0); camera.rotation.set(0, 0, 0);
+  rig.rotation.set(0, yaw, 0);
+  rig.position.x = h.x; rig.position.z = h.z;
+  marker.visible = false; pointer.visible = false; panel.visible = false;
+  xrs.hover = null; xrs.aimPoint = null;
+}
+
+ui.vr.addEventListener('click', async () => {
+  if (renderer.xr.isPresenting) { renderer.xr.getSession()?.end(); return; }
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
+    session.addEventListener('end', () => { endXrView(); ui.vr.textContent = 'VRで歩く'; });
+    beginXrView();
+    await renderer.xr.setSession(session);
+    ui.vr.textContent = 'VRを終える';
+  } catch (err) {
+    showMessage(`VRを始められませんでした: ${err.message || err}`, true);
+  }
+});
+
+function edge(key, pressed) {
+  const was = xrs.prev[key];
+  xrs.prev[key] = pressed;
+  return pressed && !was;
+}
+
+const _rayOrigin = new THREE.Vector3();
+const _rayDir = new THREE.Vector3();
+function readXrInput() {
+  const inp = { left: null, right: null };
+  for (const c of controllers) {
+    const gp = c.userData.gamepad; const hand = c.userData.handedness;
+    if (!gp || (hand !== 'left' && hand !== 'right')) continue;
+    const ax = gp.axes.length >= 4 ? [gp.axes[2], gp.axes[3]] : [gp.axes[0] || 0, gp.axes[1] || 0];
+    const btn = (k) => !!(gp.buttons[k] && gp.buttons[k].pressed);
+    const s = { axes: ax, trigger: btn(0), back: btn(5) }; // 0: trigger, 5: B (right) / Y (left)
+    if (hand === 'right') {
+      c.updateWorldMatrix(true, false);
+      s.ray = { origin: _rayOrigin.setFromMatrixPosition(c.matrixWorld), dir: _rayDir.set(0, 0, -1).transformDirection(c.matrixWorld) };
+    }
+    inp[hand] = s;
+  }
+  return inp;
+}
+
+// One VR frame. Inputs: left/right = { axes: [x, y], trigger, back, ray? };
+// the head pose is already in `camera` (three.js puts it there each frame).
+function xrStep(dt, inp) {
+  // Eye height: set exactly for a few frames after entering VR, a floor change
+  // or a reset; in between, drift slowly back to eyeHeight so quick head
+  // movements still move the view, while sitting down or standing up is undone.
+  const target = SPEC.eyeHeight - camera.position.y;
+  if (xrs.calib > 0) { lift.position.y = target; xrs.calib--; }
+  else lift.position.y += (target - lift.position.y) * (1 - Math.exp(-dt / SPEC.eyeSettle));
+
+  const l = inp.left; const r = inp.right;
+  for (const [hand, s] of [['left', l], ['right', r]]) {
+    if (edge(`${hand}-back`, !!(s && s.back)) && startPose) applyPose(startPose);
+  }
+
+  xrs.hover = r && r.ray ? panelHit(r.ray) : null;
+  pointer.visible = !!xrs.hover;
+  if (xrs.hover) pointer.scale.set(1, 1, xrs.hover.distance);
+  paintPanel();
+
+  if (edge('right-trigger', !!(r && r.trigger))) {
+    if (xrs.hover) {
+      selectFloor(floors.indexOf(xrs.hover.floor));
+    } else if (xrs.aimPoint) {
+      // Land so that the eye (not the rig origin) ends up over the aimed point.
+      headWorld(_head);
+      rig.position.x += xrs.aimPoint.x - _head.x; rig.position.z += xrs.aimPoint.z - _head.z;
+      state.floorY = xrs.aimPoint.y; rig.position.y = state.floorY;
+    }
+  }
+
+  let moved = false;
+  if (l && Math.hypot(l.axes[0], l.axes[1]) > 0.15) {
+    // Forward is where the eye looks now: rig turn + headset yaw.
+    const yaw = viewYaw();
+    _fwd.set(-Math.sin(yaw), 0, -Math.cos(yaw));
+    _right.set(-_fwd.z, 0, _fwd.x);
+    _move.set(0, 0, 0).addScaledVector(_fwd, -l.axes[1]).addScaledVector(_right, l.axes[0]);
+    if (_move.lengthSq() > 1) _move.normalize();
+    const d = SPEC.moveSpeed * (l.trigger ? SPEC.vrFastFactor : 1) * dt;
+    walk(_move.x * d, _move.z * d);
+    moved = true;
+  } else {
+    settleFloor(); // the wearer can also walk in the room
+  }
+
+  const turnX = r ? r.axes[0] : 0;
+  if (xrs.snapArmed && Math.abs(turnX) > 0.6) {
+    xrs.snapArmed = false;
+    const angle = THREE.MathUtils.degToRad(SPEC.snapTurnDeg) * (turnX > 0 ? -1 : 1);
+    headWorld(_head); // turn around the eye, so the view does not slide
+    rig.position.sub(_head).applyAxisAngle(_up, angle).add(_head);
+    rig.rotation.y += angle;
+  } else if (Math.abs(turnX) < 0.3) {
+    xrs.snapArmed = true;
+  }
+
+  // Teleport aim from the right controller, sampled at ~10 Hz.
+  xrs.aimClock += dt;
+  if (r && r.ray && model && !xrs.hover && xrs.aimClock > 0.1) {
+    xrs.aimClock = 0;
+    raycaster.set(r.ray.origin, r.ray.dir); raycaster.far = 30;
+    const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+    const n = hit && worldNormal(hit);
+    xrs.aimPoint = hit && n && n.y > SPEC.floorNormalY ? hit.point.clone() : null;
+  } else if (!r || xrs.hover || !model) {
+    xrs.aimPoint = null;
+  }
+  marker.visible = !!xrs.aimPoint;
+  if (xrs.aimPoint) marker.position.copy(xrs.aimPoint).y += 0.01;
+  return moved;
+}
+
+// ---------------------------------------------------------------- loop & stats
+const clock = new THREE.Clock();
+let fpsFrames = 0; let fpsTime = 0; let fps = 0;
+
+function updateStats(dt) {
+  fpsFrames++; fpsTime += dt;
+  if (fpsTime < 0.5) return;
+  fps = fpsFrames / fpsTime; fpsFrames = 0; fpsTime = 0;
+  if (!debug.loaded) { ui.stats.textContent = ''; return; }
+  const info = renderer.info.render;
+  const eye = lift.position.y + camera.position.y;
+  ui.stats.textContent = [
+    `${floors.length > 1 && current ? `${current.label} ／ ` : ''}${debug.fileName}`,
+    `三角形 ${debug.triangles.toLocaleString()} ／ 部品 ${debug.meshes} ／ 材質 ${debug.materials}`,
+    `テクスチャ ${debug.textures}（KTX2 ${debug.ktx2Textures}）／ 描画回数 ${info.calls}`,
+    `${fps.toFixed(0)} fps ／ 開始位置: ${{ saved: '保存した位置', url: 'URLで指定' }[startPose?.auto] || '自動'}`
+      + ` ／ 目の高さ ${eye.toFixed(2)} m${state.floorStatus === 'none' ? '（床なし: 高さを保持）' : ''}`,
+  ].join('\n');
+}
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  if (renderer.xr.isPresenting) xrStep(dt, readXrInput());
+  else if (!state.simXr) desktopMove(dt);
+  easeHeight(dt);
+  panel.visible = xrActive() && floors.length >= 2;
+  debug.floorStatus = state.floorStatus;
+  renderer.render(scene, camera);
+  updateStats(dt);
+});
+
+debug.pose = () => currentPose();
+debug.eyeHeight = () => lift.position.y + camera.position.y; // eye above the floor the rig stands on
+debug.eyeWorld = () => headWorld(new THREE.Vector3()).toArray();
+// Simulated VR frames for tests (WebXR cannot run headless). `step` takes the
+// head pose relative to the tracked space and controller inputs, and runs the
+// same xrStep as a real session.
+debug.sim = {
+  begin() { state.simXr = true; beginXrView(); },
+  step(dt, input = {}) {
+    const h = input.head || {};
+    if (h.position) camera.position.fromArray(h.position);
+    if (h.quaternion) camera.quaternion.fromArray(h.quaternion);
+    camera.updateMatrixWorld();
+    const conv = (s) => s && {
+      axes: s.axes || [0, 0], trigger: !!s.trigger, back: !!s.back,
+      ray: s.ray && { origin: new THREE.Vector3().fromArray(s.ray.origin), dir: new THREE.Vector3().fromArray(s.ray.dir).normalize() },
+    };
+    panel.visible = floors.length >= 2;
+    xrStep(dt, { left: conv(input.left), right: conv(input.right) });
+    return { pose: currentPose(), eyeHeight: debug.eyeHeight(), hover: xrs.hover ? xrs.hover.floor.label : null };
+  },
+  end() { endXrView(); state.simXr = false; },
+  panelButton(label) {
+    const b = panelButtons.find((p) => p.floor.label === label);
+    if (!b) return null;
+    b.mesh.updateWorldMatrix(true, false);
+    return new THREE.Vector3().setFromMatrixPosition(b.mesh.matrixWorld).toArray();
+  },
+};
+debug.ready = true;
