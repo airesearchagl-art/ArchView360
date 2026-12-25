@@ -83,3 +83,18 @@ test('no folder names: one flat list; no tags at all: categories as before', asy
   await expect(page.locator('#sr')).toContainText('部位（6部材）');
   await expect(page.locator('#sr')).not.toContainText('絞り込み');
 });
+
+test('a reference point with the tag of the furniture: only the point starts off', async ({ page }) => {
+  const errors = await open(page, { mark: { tags: ['家具_確定'] } });
+  await floor(page, '2F');
+  expect(await visible(page)).toBe('AC-2 CE-2 FL-2 TA-2 TD-2 WA-2');
+  await expect(box(page, '家具_確定（基準点）')).not.toBeChecked();
+  await floor(page, '1F');
+  expect(await visible(page)).toBe('FL-1 TA-1 TB-1 TC-1 WA-1 XX-1');
+  await floor(page, '2F');
+  await button(page, 'フォルダ 家具 だけ表示').click();
+  expect(await visible(page)).toBe('TA-2 TD-2');
+  await box(page, '家具_確定（基準点）').check();
+  expect(await visible(page)).toBe('RP-2 TA-2 TD-2');
+  expect(errors).toEqual([]);
+});

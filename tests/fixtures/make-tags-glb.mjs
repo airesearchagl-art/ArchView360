@@ -30,15 +30,16 @@ export const SCENES = [{ name: '確認対象なし', shows: true, levels: ['1F',
 
 // folders: false leaves the names of the folders out. axes: the name of the item (null: none). many: so many
 // more groups of one block each, to count what has to be drawn. tagged: false writes the glb as before the tags.
-export function tagsGlb(level, { folders = true, axes = 'facet_axes', many = 0, scenes = SCENES, tagged = true } = {}) {
+// mark: other tags or facets for the reference point; shared: true puts it in one group with furniture.
+export function tagsGlb(level, { folders = true, axes = 'facet_axes', many = 0, scenes = SCENES, tagged = true, mark = null } = {}) {
   const { nodes, solid, wire, file } = store();
-  const parts = PARTS.filter((p) => p.level === level);
+  const parts = PARTS.filter((p) => p.level === level).map((p) => ({ ...p, ...(p.reference ? mark : {}) }));
   for (let i = 0; i < many; i++) parts.push({ id: `B-${i}`, level, tags: [`タグ${i}`], facets: { 確度: AXES[0].values[i % 2] }, at: [(i % 20) * 400, Math.floor(i / 20) * 400, (level === '1F' ? 0 : 3000) + 1000, 300, 300, 300] });
   const pathOf = (n) => (folders ? T[n] || ['多い'] : []);
   const names = [...new Set(parts.flatMap((p) => p.tags))]; if (level === '2F') names.reverse();
   const category = (p) => p.tags[p.tags.length - 1] || 'タグなし';
   const groups = []; const keys = [];
-  for (const p of parts) { const k = JSON.stringify([p.tags, p.facets]); p.group = keys.indexOf(k); if (p.group < 0) { p.group = keys.push(k) - 1; groups.push({ category: category(p), tag: p.tags.map((n) => names.indexOf(n)), ...(p.facets && axes ? { facets: p.facets } : {}) }); } }
+  for (const p of parts) { const k = JSON.stringify([p.tags, p.facets, !!p.reference && !p.shared]); p.group = keys.indexOf(k); if (p.group < 0) { p.group = keys.push(k) - 1; groups.push({ category: category(p), tag: p.tags.map((n) => names.indexOf(n)), ...(p.facets && axes ? { facets: p.facets } : {}) }); } }
   const members = parts.map((p) => { const [x, y, z, w, d, h] = p.at; return { id: p.id, category: category(p), level, bbox_mm: [[x, y, z], [x + w, y + d, z + h]], ...(p.reference ? { reference: true } : {}), ...(p.scenes ? { scenes: p.scenes } : {}), ...(tagged ? { group: p.group } : {}) }; });
   const sets = new Map(); parts.forEach((p, i) => { const k = `${p.group}/${p.scenes || ''}`; if (!sets.has(k)) sets.set(k, []); sets.get(k).push(i); });
   for (const list of sets.values()) {

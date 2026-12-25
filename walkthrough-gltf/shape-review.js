@@ -21,7 +21,7 @@
 import * as THREE from 'three';
 import { cut, inFace, outlines } from './section-cap.js';
 import { drawScenes, fovFor, orbitOf, seenIn } from './shape-scenes.js';
-import { NONE, createTags, folderKey, readTags, tagRows } from './shape-tags.js';
+import { NONE, createTags, folderKey, markKey, readTags, tagRows } from './shape-tags.js';
 
 const FORMAT = 'shc-model/1';
 const CHANGE = { 追加: 0x16a34a, 寸法: 0xea580c, 移動: 0x2563eb, 属性: 0x9333ea, 材質: 0x9333ea, 削除: 0xdc2626 };
@@ -242,7 +242,7 @@ export function createShapeReview(host) {
 
   function addPart(info, root, label = info.level) {
     const part = { info, root, label, tags: readTags(info) }; parts.push(part); cuts = [null, null, null]; extent = null;
-    for (const m of info.members) if (m.reference) tags.startOff(part.tags.unit(m));
+    for (const m of info.members) { const u = part.tags.unit(m); if (u.reference) tags.startOff(u); }
     root.traverse((o) => {
       if (o.isLineSegments) { o.material.dispose(); o.material = new THREE.LineBasicMaterial({ color: 0x20242b, transparent: true, opacity: 0.55 }); }
     });
@@ -696,7 +696,7 @@ export function createShapeReview(host) {
     if (plain()) return plainDetails(m, row);
     const [a, b] = m.bbox_mm;
     const A = { spec: '仕様', finish: '仕上' };
-    const { chain, facets } = selected.part.tags.unit(m); const inner = chain[chain.length - 1];
+    const { chain: rows, tags: chain = rows, facets } = selected.part.tags.unit(m); const inner = chain[chain.length - 1];
     const tag = !selected.part.tags.tagged ? row('部位', m.category) : [...row('タグ', path(chain.map((t) => t.name))), ...(inner.path.length ? row('フォルダ', path(inner.path)) : []), ...selected.part.tags.axes.flatMap((a) => row(a.name, facets[a.name] ?? NONE))];
     return [el('dl', {}, ...row('ID', m.id), ...(m.name ? row('名前', m.name) : []), ...tag, ...row('階', m.level),
       ...Object.entries(m.attrs || {}).flatMap(([k, v]) => row(A[k] || k, v)),
@@ -819,7 +819,7 @@ export function createShapeReview(host) {
       floors: (labels) => showFloors(labels && new Set(labels)), heavy: (labels) => heavy(weigh(new Set(labels))), limits: HEAVY,
       // drawn boxes in the model's mm: the picked member, the spaces
       boxes: () => extra.children.filter((o) => o.isMesh).map((o) => { const b = drawnBox(o); return { space: o.userData.space && o.userData.space.id, min: [b.min.x, -b.max.z, b.min.y].map((v) => v * 1000), max: [b.max.x, -b.min.z, b.max.y].map((v) => v * 1000) }; }),
-      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') { tags.regroup(); for (const c of v) tags.turn({ key: c, name: c, path: [] }, false); } else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
+      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') { tags.regroup(); for (const c of v) for (const key of [c, markKey(c)]) tags.turn({ key, name: c, path: [] }, false); } else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
       ray(from, to) { toWorld(from, ray.ray.origin); ray.ray.direction.copy(toWorld(to)).sub(ray.ray.origin).normalize(); ray.near = 0; ray.far = Infinity; const h = pickRay(); if (h) select(h); return h && { id: h.part.info.members[h.index].id, point_mm: [h.point.x * 1000, -h.point.z * 1000, h.point.y * 1000] }; },
       find: (t) => { const f = find(t); if (f) select(f); return !!f; }, pickAt, select, fit, orbit, place, camera, project,
     },

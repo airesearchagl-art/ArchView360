@@ -8,6 +8,8 @@
 //               facets: a value per axis
 // A node, and a member, carries `group`: the number of its group. The numbers differ from floor to
 // floor, so a tag is known by its folders and its name (key).
+// A group (or category) that holds nothing but reference points gets a row of its own, outside the folders:
+// it starts off, and must not take furniture with the same tag along.
 //
 // This file only decides; it draws nothing. shape-review.js has the panel and the model.
 
@@ -18,11 +20,13 @@ const text = (v) => typeof v === 'string' && v !== '';
 // A tag in no folder has its name as key, so it is the same as the category of a glb without tags.
 const keyOf = (path, name) => (path.length ? JSON.stringify([...path, name]) : name);
 export const folderKey = (path) => `/${JSON.stringify(path)}`;
+export const markKey = (name) => `//${name}`; // reference points
 const plainTag = (name) => ({ key: name, name, path: [] });
 const flat = new Map();             // category -> its unit
 const unitOf = (category) => { if (!flat.has(category)) flat.set(category, { chain: [plainTag(category)], facets: {} }); return flat.get(category); };
 
-// Reads the groups of one floor. -> { tagged, axes, unit(x) }: the unit { chain, facets } of a node or a member.
+// Reads the groups of one floor. -> { tagged, axes, unit(x) }: the unit { chain, facets } of a node or a member
+// (reference points: also `reference`, and `tags`, the tags they have in SketchUp).
 export function readTags(info) {
   const tags = list(info.tags).map((t) => { const path = list(t?.path).filter(text); return text(t?.name) ? { key: keyOf(path, t.name), name: t.name, path } : null; });
   const groups = list(info.groups).map((g) => {
@@ -31,8 +35,15 @@ export function readTags(info) {
     const facets = Object.fromEntries(Object.entries(g.facets || {}).filter(([, v]) => text(v)));
     return { chain: chain.length ? chain : [plainTag(String(g.category))], facets };
   });
+  const id = (x) => (groups[x.group] ? x.group : `${x.category}`);
+  const only = new Map(); for (const m of list(info.members)) only.set(id(m), !!m.reference && only.get(id(m)) !== false);
+  const marks = new Map(); const mark = (k, { chain, facets }) => {
+    const { name } = chain[chain.length - 1];
+    if (!marks.has(k)) marks.set(k, { chain: [{ key: markKey(name), name: name.includes('基準点') ? name : `${name}（基準点）`, path: [] }], tags: chain, facets, reference: true });
+    return marks.get(k);
+  };
   const axes = ([info.facet_axes, info.axes].find(Array.isArray) || []).filter((a) => text(a?.name)).map((a) => ({ name: a.name, values: list(a.values).filter(text) }));
-  return { tagged: groups.length > 0, axes, unit: (x) => groups[x.group] || unitOf(x.category) };
+  return { tagged: groups.length > 0, axes, unit: (x) => { const u = groups[x.group] || unitOf(x.category); return only.get(id(x)) ? mark(id(x), u) : u; } };
 }
 
 export function createTags() {
