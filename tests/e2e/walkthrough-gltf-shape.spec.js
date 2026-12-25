@@ -193,7 +193,7 @@ test.describe('the scenes of the SketchUp model', () => {
     await expect(page.locator('#sr [data-closed]')).toHaveCount(0);
     // one after the other, as on Quest
     await give(page, [named('別の版.glb', '1F', { version: 'other' })]);
-    await expect(floors).toHaveCount(0);
+    await expect(page.locator('#gw-floors')).toBeHidden(); // one floor alone: nothing to choose
     await give(page, [named('続き.glb', '2F', { version: 'other' })]);
     await expect(floors).toHaveText(['1F', '2F']);
     // a mezzanine and a roof, in the order of their heights
