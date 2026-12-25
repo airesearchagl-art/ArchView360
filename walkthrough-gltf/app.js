@@ -56,8 +56,9 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('gw-canvas');
 const ui = {
   input: $('gw-input'), mode: $('gw-mode'), floors: $('gw-floors'), reset: $('gw-reset'), saveStart: $('gw-save-start'), vr: $('gw-vr'),
-  drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'),
+  drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'), home: $('gw-home'),
 };
+if (window.SHC_PACKAGE && ui.home) ui.home.hidden = true; // the offline package has no top page
 
 // Debug surface for tests (read-only snapshot values).
 const debug = {
