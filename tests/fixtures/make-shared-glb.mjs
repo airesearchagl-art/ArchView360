@@ -37,10 +37,14 @@ export function store() {
     meshes.push({ primitives: [{ attributes: { POSITION: add(Float32Array.from(pos), 'VEC3'), NORMAL: add(Float32Array.from(nor), 'VEC3') }, indices: add(Uint32Array.from(idx), 'SCALAR'), material }] });
     return { mesh: meshes.length - 1, spans };
   }
+  function wire(boxes) { // the edges of the boxes, as lines -> the mesh
+    const pos = []; for (const faces of boxes) for (const { outer } of faces) outer.forEach((p, i) => pos.push(...y(p), ...y(outer[(i + 1) % 4])));
+    meshes.push({ primitives: [{ attributes: { POSITION: add(Float32Array.from(pos), 'VEC3') }, mode: 1, material: 0 }] }); return meshes.length - 1;
+  }
   const paint = (r, g, b) => ({ doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: 0 } });
   const file = (shc, materials) => pack({ asset: { version: '2.0', generator: 'make-shared-glb.mjs (test)' }, scene: 0, scenes: [{ nodes: [nodes.push({ children: nodes.map((_, i) => i) }) - 1], extras: { shc } }],
     nodes, meshes, materials: materials.map((c) => paint(...c)), accessors, bufferViews: views, buffers: [{ byteLength: size }] }, Buffer.concat(bin));
-  return { nodes, solid, file };
+  return { nodes, solid, wire, file };
 }
 
 // extra: so many more places of the loose block, to make a small file heavy to draw.
