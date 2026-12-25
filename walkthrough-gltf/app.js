@@ -33,7 +33,7 @@ import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
 import { createShapeReview, seeThrough, shapeInfo } from './shape-review.js';
-import { NotReadable, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
+import { NotReadable, floorOf, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -541,7 +541,8 @@ function currentPose() {
 }
 
 // ---------------------------------------------------------------- floors (files)
-// One entry per opened file: { label, order, name, size, file | buffer }.
+// One entry per opened file: { label, order, name, size, file | buffer }, and for a glb that says
+// itself which floor it is: { id, z (its height, mm), set (the conversion it comes from) }.
 let floors = [];
 let current = null;        // the entry shown now
 let switching = null;      // the entry being loaded
@@ -555,22 +556,33 @@ function floorInfo(name) {
   return { label: `${m[1].toUpperCase()}${n}F`, order: m[1] ? -n : n };
 }
 
+// What a marked glb says goes before its file name: the name may be anything, and the scenes
+// know a floor by that ID. Any other file: from the name, as before.
+function describeFloor(name, json) {
+  const byName = floorInfo(name); const own = floorOf(json);
+  return { ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }) };
+}
+
 function sortFloors(list) {
   const seen = new Map();
   for (const f of list) seen.set(f.label, (seen.get(f.label) || 0) + 1);
   for (const f of list) {
-    if (seen.get(f.label) > 1) { f.label = f.name.replace(/\.glb$/i, ''); f.order = null; }
+    if (seen.get(f.label) > 1) { f.label = f.name.replace(/\.glb$/i, ''); f.order = null; f.named = false; delete f.id; delete f.set; }
   }
+  if (list.every((f) => f.id && f.z !== undefined)) return list.sort((p, q) => p.z - q.z); // also a mezzanine and a roof
   const numbered = list.filter((f) => f.order !== null).sort((p, q) => p.order - q.order);
   return numbered.concat(list.filter((f) => f.order === null));
 }
 
 // Opening one more file whose name has a floor adds or replaces that floor
 // (so floors can also be opened one at a time); anything else replaces the list.
+// So does a floor of the same conversion, whatever its name.
+const named = (f) => f.named ?? f.order !== null; // by its file name
+const joins = (e) => floors.length > 0 && ((named(e) && floors.every((f) => named(f) && !f.from)) || (!!e.set && floors.every((f) => f.set === e.set)));
 function setFloorFiles(entries) {
   if (!entries.length) return;
   let pick;
-  if (entries.length === 1 && entries[0].order !== null && floors.length && floors.every((f) => f.order !== null && !f.from)) {
+  if (entries.length === 1 && joins(entries[0])) {
     const e = entries[0];
     floors = sortFloors(floors.filter((f) => f.label !== e.label).concat(e));
     if (current && current.label === e.label) current = null;
@@ -588,6 +600,7 @@ function setFloorFiles(entries) {
   if (switching) queued = pick; else selectFloor(floors.indexOf(pick));
 }
 
+let reading = Promise.resolve(); // files picked one after the other are taken in that order
 function setFiles(fileList) {
   const files = [...(fileList || [])];
   const glbs = files.filter((f) => /\.glb$/i.test(f.name));
@@ -595,7 +608,10 @@ function setFiles(fileList) {
     if (files.length) showMessage('glb ファイル（1つのファイルにまとまった glTF）を選んでください。', true);
     return;
   }
-  setFloorFiles(glbs.map((f) => ({ ...floorInfo(f.name), name: f.name, size: f.size, file: f })));
+  debug.loading = true; debug.loaded = false; debug.error = null;
+  const describe = async (f) => ({ ...describeFloor(f.name, await peekFile(f).catch(() => null)), name: f.name, size: f.size, file: f }); // a broken file: said when it is opened
+  reading = reading.then(async () => setFloorFiles(await Promise.all(glbs.map(describe))))
+    .catch((err) => { debug.loading = false; debug.error = String(err && err.message || err); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 }
 
 // Where to start on a floor: the URL, the saved place, or one found in the model.
@@ -748,7 +764,7 @@ window.addEventListener('drop', (e) => {
     return r.arrayBuffer().then((b) => {
       let name = url.pathname.split('/').pop();
       try { name = decodeURIComponent(name); } catch { /* keep it encoded */ }
-      setFloorFiles([{ ...floorInfo(name), name, size: b.byteLength, buffer: b }]);
+      setFloorFiles([{ ...describeFloor(name, peek(b)), name, size: b.byteLength, buffer: b }]);
     });
   }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 })();

@@ -72,6 +72,13 @@ export function placedTriangles(json) {
 }
 const sceneOf = (json) => (json.scenes || [])[json.scene || 0] || {};
 export const isMarked = (json) => !!(json && sceneOf(json).extras && sceneOf(json).extras.shc);
+// The floor that a marked glb says it is, with its height (mm) and the conversion it comes from; null when it says none.
+export function floorOf(json) {
+  const s = isMarked(json) ? sceneOf(json).extras.shc : null;
+  if (!s || typeof s.level !== 'string' || !s.level.trim()) return null;
+  const levels = Array.isArray(s.levels) ? s.levels : []; const own = levels.find((l) => l && l.id === s.level);
+  return { id: s.level, z: own && Number.isFinite(own.fl_mm) ? own.fl_mm : undefined, set: s.version ? `${s.version} ${JSON.stringify(levels.map((l) => l && [l.id, l.fl_mm]))}` : undefined };
+}
 // Written by SketchUp itself (or by an exporter made for it), as the file says. SketchUp 26.2
 // leaves the writing to a built-in exporter that only names itself: "SimLab GLTF".
 const generator = (json) => clean(json && json.asset && json.asset.generator);

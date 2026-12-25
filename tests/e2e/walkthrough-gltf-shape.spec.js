@@ -181,6 +181,57 @@ test.describe('the scenes of the SketchUp model', () => {
   const press = async (page, name) => { await bar(page).getByRole('button', { name, exact: true }).click(); await settled(page); };
   const visible = (page) => page.evaluate(() => window.__gw.review.state().visible.sort());
 
+  // From skp-html-converter 0.8.0: a glb that is handed on. Its file may be renamed, and it does not carry the number of the SketchUp file.
+  test('the floor is what the glb says, not what its file is called', async ({ page }) => {
+    const errors = await open(page, []);
+    const named = (name, ...a) => ({ name, mimeType: 'model/gltf-binary', buffer: lib.scenesGlb(...a) });
+    const floors = page.locator('#gw-floors button');
+    await give(page, [named('案A_上.glb', '2F'), named('案A_下.glb', '1F')]);
+    await expect(floors).toHaveText(['1F', '2F']);
+    await press(page, '外観');
+    expect(await visible(page)).toEqual(['FL-1', 'FL-2', 'RF-2', 'TA-1', 'WA-1', 'WA-2']);
+    await expect(page.locator('#sr [data-closed]')).toHaveCount(0);
+    // one after the other, as on Quest
+    await give(page, [named('別の版.glb', '1F', { version: 'other' })]);
+    await expect(floors).toHaveCount(0);
+    await give(page, [named('続き.glb', '2F', { version: 'other' })]);
+    await expect(floors).toHaveText(['1F', '2F']);
+    // a mezzanine and a roof, in the order of their heights
+    const levels = [['RF', 9000], ['1F', 0], ['M2F', 1500], ['2F', 3000]].map(([id, fl_mm]) => ({ id, name: id, fl_mm }));
+    await give(page, ['RF', '2F', 'M2F', '1F'].map((as, i) => named(`${i}.glb`, i < 2 ? '2F' : '1F', { as, levels, version: 'four' })));
+    await expect(floors).toHaveText(['1F', 'M2F', '2F', 'RF']);
+    expect(errors).toEqual([]);
+  });
+
+  test('a glb without the number of its SketchUp file says nothing about it', async ({ page }) => {
+    await open(page, []);
+    await give(page, [file('1F')]);
+    await expect(page.locator('#sr')).toContainText('元のSKP');
+    await give(page, [file('1F', { sha: null })]);
+    await expect(page.locator('#sr')).toContainText('この版');
+    await expect(page.locator('#sr')).not.toContainText(/元のSKP|記載なし|SHA-256/);
+  });
+
+  test('one category alone, also on a floor that joins later; then everything again', async ({ page }) => {
+    const errors = await open(page, []);
+    await give(page, [file('1F'), file('2F')]);
+    const button = (name) => page.locator('#sr').getByRole('button', { name, exact: true });
+    await button('床だけ表示').click();
+    expect(await visible(page)).toEqual(['FL-1']);
+    await expect(button('床だけ表示')).toHaveAttribute('aria-pressed', 'true');
+    await button('全階を表示').click(); await settled(page);
+    expect(await visible(page)).toEqual(['FL-1', 'FL-2']); // not the roof, which the first floor does not have
+    await button('床だけ表示').click(); // again: everything, but not the reference point
+    expect(await visible(page)).toEqual(['FL-1', 'FL-2', 'RF-2', 'TA-1', 'WA-1', 'WA-2']);
+    await button('家具だけ表示').click();
+    await page.locator('#gw-floors button', { hasText: '2F' }).click(); await settled(page);
+    expect(await visible(page)).toEqual([]);
+    await expect(page.locator('#sr')).toContainText('部位「家具」は、この表示にはありません');
+    await button('すべて表示').click();
+    expect(await visible(page)).toEqual(['FL-2', 'RF-2', 'WA-2']);
+    expect(errors).toEqual([]);
+  });
+
   test('a button per scene: what is visible, the floors, the view', async ({ page }) => {
     const errors = await open(page, []);
     await expect(bar(page)).toBeHidden();

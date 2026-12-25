@@ -22,16 +22,19 @@ export const SCENES = [
   { name: '屋根を外す', shows: true, levels: ['1F', '2F'], camera: null },
 ];
 
+const LEVELS = [{ id: '1F', name: '1階', fl_mm: 0 }, { id: '2F', name: '2階', fl_mm: 3000 }];
 // extra: so many places of a loose block, to make a small file heavy to draw.
-export function scenesGlb(level, { scenes = SCENES, extra = 0 } = {}) {
+// as, levels: the same floor under another ID, in another list of floors. sha: null leaves it out, as
+// skp-html-converter 0.8.0 does for a glb that is handed on.
+export function scenesGlb(level, { scenes = SCENES, extra = 0, as = level, levels = LEVELS, version = 'test', sha = '0'.repeat(64) } = {}) {
   const { nodes, solid, file } = store();
   const parts = PARTS.filter((p) => p.level === level);
-  const members = parts.map(({ at: [x, y, z, w, d, h], ...m }) => ({ ...m, bbox_mm: [[x, y, z], [x + w, y + d, z + h]] }));
+  const members = parts.map(({ at: [x, y, z, w, d, h], ...m }) => ({ ...m, level: as, bbox_mm: [[x, y, z], [x + w, y + d, z + h]] }));
   parts.forEach((p, i) => { // a node per member keeps what comes and goes apart
     const { mesh, spans } = solid([box(...p.at)], p.category === '家具' ? 1 : 0);
     nodes.push({ mesh, extras: { category: p.category, ranges: [[i, ...spans[0], i]], ...(p.scenes ? { scenes: p.scenes } : {}) } });
   });
   if (extra) { const { mesh } = solid([box(6500, 1000, 3000, 500, 500, 500)], 1); for (let i = 0; i < extra; i++) nodes.push({ mesh }); }
-  return file({ format: 'shc-model/1', level, version: 'test', source_sha256: '0'.repeat(64), previous_version: null, levels: [{ id: '1F', name: '1階', fl_mm: 0 }, { id: '2F', name: '2階', fl_mm: 3000 }], unit: 'mm', references: {}, members, removed: [], spaces: [], scenes },
+  return file({ format: 'shc-model/1', level: as, version, source_sha256: sha ?? '記載なし', previous_version: null, levels, unit: 'mm', references: {}, members, removed: [], spaces: [], scenes },
     [[0.6, 0.6, 0.6], [0.6, 0.3, 0.1]]);
 }
