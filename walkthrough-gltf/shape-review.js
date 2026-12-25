@@ -124,7 +124,7 @@ export function createShapeReview(host) {
   let fresh = true;
   let refit = false;                 // set when other floors are added or left out
   const seenReference = new Set();   // reference points start hidden
-  let only = null;                   // the one category that is shown (これだけ), also on floors that join later
+  let keep = null;                   // after だけ表示 or すべて隠す: the only categories that are on, also on floors that are shown later
 
   // ---- materials: lit. Pushed back a little, so that lines and cut faces win where they coincide.
   const pictures = new Map();        // the same picture comes once per floor: keep one copy on the GPU
@@ -241,8 +241,8 @@ export function createShapeReview(host) {
   function addPart(info, root, label = info.level) {
     parts.push({ info, root, label }); cuts = [null, null, null]; extent = null;
     for (const m of info.members) {
-      if (m.reference && !seenReference.has(m.category)) { seenReference.add(m.category); if (m.category !== only) view.hidden.add(m.category); }
-      if (only !== null && m.category !== only) view.hidden.add(m.category);
+      if (m.reference && !seenReference.has(m.category)) { seenReference.add(m.category); view.hidden.add(m.category); }
+      if (keep) turn(m.category, keep.has(m.category));
     }
     root.traverse((o) => {
       if (o.isLineSegments) { o.material.dispose(); o.material = new THREE.LineBasicMaterial({ color: 0x20242b, transparent: true, opacity: 0.55 }); }
@@ -523,7 +523,7 @@ export function createShapeReview(host) {
   function apply(n) {
     const s = scenes()[n];
     if (!s || s.shows) {
-      at = n + 1; extent = null; only = null;
+      at = n + 1; extent = null; keep = null;
       view.hidden = base(); view.section = [null, null, null]; view.flip = [false, false, false]; view.changes = false;
       if (selected && selected.part && !seenIn(selected.part.info.members[selected.index], at)) selected = null;
       host.regrid();
@@ -589,15 +589,17 @@ export function createShapeReview(host) {
   };
   // One category alone, without unticking the others one by one. Everything: as it opened, so
   // the reference points of a marked glb stay off.
-  function showOnly(c) { only = c; view.hidden = new Set(parts.flatMap((p) => p.info.members.map((m) => m.category)).filter((x) => x !== c)); refresh(); }
-  function showAll() { only = null; view.hidden = plain() ? new Set() : base(); refresh(); }
-  function hideAll() { only = null; view.hidden = new Set(parts.flatMap((p) => p.info.members.map((m) => m.category))); refresh(); }
+  // What is off stays off on the floors that are not loaded now: they have categories of their own.
+  function turn(c, on) { if (on) view.hidden.delete(c); else view.hidden.add(c); if (keep) { if (on) keep.add(c); else keep.delete(c); } }
+  function showOnly(...list) { keep = new Set(list); for (const p of parts) for (const m of p.info.members) turn(m.category, keep.has(m.category)); refresh(); }
+  function showAll() { keep = null; view.hidden = plain() ? new Set() : base(); refresh(); }
+  function hideAll() { showOnly(); }
   function categoryRows() {
     const list = categories(); const lit = list.filter(([c]) => shown(c));
     return [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'data-k': 'all', on: { click: showAll } }, 'すべて表示'), el('button', { type: 'button', 'data-k': 'none', on: { click: hideAll } }, 'すべて隠す')),
-      ...(only !== null && !list.some(([c]) => c === only) ? [el('p', { className: 'sr-warn' }, `部位「${only}」は、この表示にはありません。`)] : []),
+      ...(keep && keep.size && !list.some(([c]) => keep.has(c)) ? [el('p', { className: 'sr-warn' }, `部位${[...keep].map((c) => `「${c}」`).join('')}は、この表示にはありません。`)] : []),
       ...list.map(([c, n], i) => { const alone = list.length > 1 && lit.length === 1 && lit[0][0] === c;
-        return el('div', { className: 'sr-cat' }, check(c, shown(c), (v) => { only = null; if (v) view.hidden.delete(c); else view.hidden.add(c); }, el('span', { className: 'sr-num', style: 'flex:none' }, String(n))),
+        return el('div', { className: 'sr-cat' }, check(c, shown(c), (v) => turn(c, v), el('span', { className: 'sr-num', style: 'flex:none' }, String(n))),
           el('button', { type: 'button', 'data-k': `only${i}`, 'aria-pressed': String(alone), 'aria-label': `${c}だけ表示`, title: alone ? 'もう一度押すと、すべて表示' : `${c}だけ表示`, on: { click: () => (alone ? showAll() : showOnly(c)) } }, 'だけ表示')); })];
   }
   // ---- several floors together (an atrium, a stair well)
@@ -646,7 +648,7 @@ export function createShapeReview(host) {
     if (!off.length) return [];
     const names = off.map((c) => `「${c}」`).join('');
     return [el('p', { className: 'sr-warn', 'data-off': off.join(' ') }, `部位${names}を隠しているので、${selected.group === undefined ? '' : 'その部材は'}モデルに出ていません。`),
-      el('div', { className: 'sr-row' }, el('button', { type: 'button', on: { click: () => { only = null; for (const c of off) view.hidden.delete(c); refresh(); } } }, `${names}を表示`))];
+      el('div', { className: 'sr-row' }, el('button', { type: 'button', on: { click: () => { for (const c of off) turn(c, true); refresh(); } } }, `${names}を表示`))];
   }
   function details() {
     if (!selected) return [el('div', { className: 'sr-num' }, 'モデルを押すと、部材の情報が出ます。')];
@@ -690,7 +692,7 @@ export function createShapeReview(host) {
   }
   function plainGroups(s) {
     return [el('div', { className: 'sr-row' }, el('span', { className: 'sr-num' }, '分け方'),
-      el('select', { 'aria-label': '部位の分け方', 'data-k': 'group', on: { change: (e) => { only = null; view.hidden.clear(); host.standard.group(e.target.value); } } }, ...s.ways.map((w) => el('option', { value: w.key, selected: w.key === s.grouping }, w.label))))];
+      el('select', { 'aria-label': '部位の分け方', 'data-k': 'group', on: { change: (e) => { keep = null; view.hidden.clear(); host.standard.group(e.target.value); } } }, ...s.ways.map((w) => el('option', { value: w.key, selected: w.key === s.grouping }, w.label))))];
   }
   const plainFile = (s) => [el('h2', {}, '開いたファイル'),
     el('dl', {}, el('dt', {}, '名前'), el('dd', {}, s.file), el('dt', {}, '作ったソフト'), el('dd', {}, s.generator || '記録なし'), el('dt', {}, '全体の大きさ'), el('dd', {}, `${s.size_m.map((v) => v.toFixed(2)).join(' × ')} m（X×Y×Z）`)),
@@ -762,7 +764,7 @@ export function createShapeReview(host) {
     get together() { return together; },
     single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; only = null; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
+    anew() { fresh = true; keep = null; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize: place,
@@ -781,7 +783,7 @@ export function createShapeReview(host) {
       floors: (labels) => showFloors(labels && new Set(labels)), heavy: (labels) => heavy(weigh(new Set(labels))), limits: HEAVY,
       // drawn boxes in the model's mm: the picked member, the spaces
       boxes: () => extra.children.filter((o) => o.isMesh).map((o) => { const b = drawnBox(o); return { space: o.userData.space && o.userData.space.id, min: [b.min.x, -b.max.z, b.min.y].map((v) => v * 1000), max: [b.max.x, -b.min.z, b.max.y].map((v) => v * 1000) }; }),
-      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') { only = null; view.hidden = new Set(v); } else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
+      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') { keep = null; view.hidden = new Set(v); } else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
       ray(from, to) { toWorld(from, ray.ray.origin); ray.ray.direction.copy(toWorld(to)).sub(ray.ray.origin).normalize(); ray.near = 0; ray.far = Infinity; const h = pickRay(); if (h) select(h); return h && { id: h.part.info.members[h.index].id, point_mm: [h.point.x * 1000, -h.point.z * 1000, h.point.y * 1000] }; },
       find: (t) => { const f = find(t); if (f) select(f); return !!f; }, pickAt, select, fit, orbit, place, camera, project,
     },
