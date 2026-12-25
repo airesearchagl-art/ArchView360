@@ -232,6 +232,29 @@ test.describe('the scenes of the SketchUp model', () => {
     expect(errors).toEqual([]);
   });
 
+  test('what is hidden stays hidden on the other floor, which has categories of its own', async ({ page }) => {
+    const errors = await open(page, []);
+    await give(page, [file('1F'), file('2F')]);
+    const panel = page.locator('#sr');
+    const button = (name) => panel.getByRole('button', { name, exact: true });
+    const floor = async (name) => { await page.locator('#gw-floors button', { hasText: name }).click(); await settled(page); };
+    await floor('2F');
+    expect(await visible(page)).toEqual(['FL-2', 'RF-2', 'WA-2']); // the reference point is off
+    await floor('1F');
+    await button('すべて隠す').click();
+    await floor('2F');
+    expect(await visible(page)).toEqual([]);
+    await button('すべて表示').click();
+    expect(await visible(page)).toEqual(['FL-2', 'RF-2', 'WA-2']);
+    await floor('1F');
+    await button('家具だけ表示').click();
+    await panel.locator('.sr-cat label', { hasText: '壁' }).locator('input').check();
+    expect(await visible(page)).toEqual(['TA-1', 'WA-1']);
+    await floor('2F');
+    expect(await visible(page)).toEqual(['WA-2']);
+    expect(errors).toEqual([]);
+  });
+
   test('a button per scene: what is visible, the floors, the view', async ({ page }) => {
     const errors = await open(page, []);
     await expect(bar(page)).toBeHidden();
