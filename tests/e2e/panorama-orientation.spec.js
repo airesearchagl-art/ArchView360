@@ -305,6 +305,7 @@ test.describe('panorama orientation: legacy project migration', () => {
     expect(twice.scenes.find(s => s.id === 'sc-a').flipped).toBe(false); // not re-inverted
     expect(twice.markers.find(m => m.id === 'mk-1').rotation).toBe(123);
     expect(twice.sceneLinks.find(l => l.id === 'lk-1').heading).toBe(45);
+    await expect.poll(() => sampledU(page, 90)).not.toBeNull(); // the picture loads on its own time
     expect(await sampledU(page, 90)).toBeCloseTo(0.75, 4);
 
     expectNoErrors(errors2);

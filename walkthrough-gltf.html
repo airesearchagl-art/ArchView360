@@ -11,13 +11,28 @@
     .gw-bar { position: fixed; top: 8px; left: 8px; right: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
       z-index: 2; font-size: 13px; }
     .gw-bar .gw-title { font-weight: 600; margin-right: 6px; text-shadow: 0 1px 2px #000; }
-    .gw-bar button, .gw-bar label.gw-file { font: inherit; padding: 6px 10px; border-radius: 6px;
+    .gw-bar button, .gw-bar label.gw-file, .gw-bar a.gw-home { font: inherit; padding: 6px 10px; border-radius: 6px;
       border: 1px solid rgba(255,255,255,.3); background: rgba(20,20,20,.75); color: #fff; cursor: pointer; }
+    .gw-bar a.gw-home { text-decoration: none; white-space: nowrap; }
+    .gw-bar a.gw-home[hidden] { display: none; }
+    .gw-bar select { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: #1b2230; color: #fff; }
+    .gw-bar select[hidden] { display: none; }
     .gw-bar button.gw-primary { background: #2563eb; border-color: #2563eb; }
     .gw-bar button[disabled] { opacity: .45; cursor: default; }
     .gw-bar input[type=file] { display: none; }
     .gw-floors { display: inline-flex; gap: 4px; }
     .gw-floors[hidden] { display: none; }
+    .gw-scenes { display: flex; align-items: center; gap: 4px; flex: 1 1 0; min-width: 140px; overflow-x: auto; scrollbar-width: thin; padding: 2px; }
+    .gw-scenes[hidden] { display: none; }
+    .gw-scenes button { flex: none; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .gw-bar.gw-has-scenes { flex-wrap: nowrap; }
+    .gw-has-scenes > * { flex-shrink: 0; }
+    .gw-has-scenes > .gw-scenes { flex-shrink: 1; }
+    .gw-has-scenes > .gw-floors { flex-shrink: 1; min-width: 90px; overflow-x: auto; scrollbar-width: thin; }
+    .gw-has-scenes > .gw-floors button { flex: none; }
+    /* not wide enough for one row: the scenes get a row of their own, beside the panel (#sr) */
+    @media (max-width: 1180px) { .gw-bar.gw-has-scenes { flex-wrap: wrap; } .gw-has-scenes > .gw-scenes { flex-basis: 100%; margin-right: 304px; } }
+    @media (max-width: 640px) { .gw-has-scenes > .gw-scenes { margin-right: 0; } }
     #gw-drop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 1;
       pointer-events: none; text-align: center; line-height: 1.8; font-size: 15px; color: #ccc; padding: 24px; }
     #gw-drop.gw-hidden { display: none; }
@@ -37,16 +52,24 @@
 <body>
   <canvas id="gw-canvas"></canvas>
   <div class="gw-bar">
+    <a id="gw-home" class="gw-home" href="/" target="_blank" rel="noopener" title="ArchView360のトップページを別のタブで開きます（ここで開いたモデルは残ります）">⬡ トップ</a>
     <span class="gw-title">焼き込みモデルのウォークスルー</span>
     <label class="gw-file" for="gw-input">glbを開く</label>
     <input id="gw-input" type="file" accept=".glb,.gltf,model/gltf-binary" multiple>
+    <select id="gw-mode" aria-label="開き方">
+      <option value="auto">開き方：自動</option>
+      <option value="shape">開き方：形状確認</option>
+      <option value="baked">開き方：焼き込みを歩く</option>
+    </select>
     <span id="gw-floors" class="gw-floors" role="group" aria-label="階" hidden></span>
     <button type="button" id="gw-reset" disabled>開始位置へ</button>
     <button type="button" id="gw-save-start" disabled>ここを開始位置に</button>
     <button type="button" id="gw-vr" class="gw-primary" disabled>VRで歩く</button>
+    <span id="gw-scenes" class="gw-scenes" role="group" aria-label="シーン" hidden></span>
   </div>
   <div id="gw-drop">glb ファイルをここにドロップするか、「glbを開く」で選んでください。<br>
     階ごとの glb（名前に 1F・2F… を含むもの）は、1 つずつ選ぶたびにその階が足され、切り替えられます（パソコンではまとめて選んでも可）。<br>
+    SketchUp で書き出したままの glb は、形状確認（回転・断面・部材の選択）で開きます。違うときは「開き方」で選び直せます。<br>
     ファイルはこの端末の中だけで読み込み、どこにも送りません。</div>
   <div id="gw-msg" role="status"></div>
   <div id="gw-stats"></div>
