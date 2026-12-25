@@ -33,7 +33,7 @@ import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
 import { createShapeReview, seeThrough, shapeInfo } from './shape-review.js';
-import { NotReadable, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
+import { NotReadable, floorOf, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -195,10 +195,11 @@ function toUnlit(src) {
 function prepareModel(root, shape = false, json = null) {
   unlitCache.clear(); bySketchUp = !shape && isSketchUp(json);
   const mats = new Set(); const texs = new Set();
-  let tris = 0; let meshes = 0;
+  let tris = 0; let meshes = 0; let hidden = 0;
   root.traverse((o) => {
     if (!o.isMesh) return;
     meshes++;
+    if (!shape && !review.drawn(o)) { o.visible = false; hidden++; } // a marked glb with scenes, opened as baked: as it was exported
     const g = o.geometry;
     tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
     const convert = shape ? review.material : toUnlit;
@@ -214,9 +215,13 @@ function prepareModel(root, shape = false, json = null) {
   });
   let ktx = 0;
   for (const t of texs) if (t.isCompressedTexture) ktx++;
-  Object.assign(debug, { triangles: Math.round(tris), meshes, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
+  Object.assign(debug, { triangles: Math.round(tris), meshes, hidden, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
+  indexFloors();
+}
+// Again when a scene of the shape review shows other things: nobody stands on what is not drawn.
+function indexFloors() {
   const t0 = performance.now();
-  floorIndex = buildFloorIndex(floorMeshes);
+  floorIndex = buildFloorIndex(floorMeshes.filter(review.drawn));
   debug.floorIndex = floorIndex && { triangles: floorIndex.count, cell: floorIndex.cell, ms: Math.round(performance.now() - t0) };
 }
 
@@ -388,7 +393,7 @@ function startFromHash() {
 
 // ---------------------------------------------------------------- shape review
 const review = createShapeReview({
-  scene, canvas, renderer, walkCamera: camera,
+  scene, canvas, renderer, walkCamera: camera, sceneBar: $('gw-scenes'), busy: () => !!switching, regrid: () => indexFloors(),
   floors: () => floors,
   message: (t) => showMessage(t),
   xrActive: () => xrActive(),
@@ -536,7 +541,8 @@ function currentPose() {
 }
 
 // ---------------------------------------------------------------- floors (files)
-// One entry per opened file: { label, order, name, size, file | buffer }.
+// One entry per opened file: { label, order, name, size, file | buffer }, and for a glb that says
+// itself which floor it is: { id, z (its height, mm), set (the conversion it comes from) }.
 let floors = [];
 let current = null;        // the entry shown now
 let switching = null;      // the entry being loaded
@@ -550,22 +556,33 @@ function floorInfo(name) {
   return { label: `${m[1].toUpperCase()}${n}F`, order: m[1] ? -n : n };
 }
 
+// What a marked glb says goes before its file name: the name may be anything, and the scenes
+// know a floor by that ID. Any other file: from the name, as before.
+function describeFloor(name, json) {
+  const byName = floorInfo(name); const own = floorOf(json);
+  return { ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }) };
+}
+
 function sortFloors(list) {
   const seen = new Map();
   for (const f of list) seen.set(f.label, (seen.get(f.label) || 0) + 1);
   for (const f of list) {
-    if (seen.get(f.label) > 1) { f.label = f.name.replace(/\.glb$/i, ''); f.order = null; }
+    if (seen.get(f.label) > 1) { f.label = f.name.replace(/\.glb$/i, ''); f.order = null; f.named = false; delete f.id; delete f.set; }
   }
+  if (list.every((f) => f.id && f.z !== undefined)) return list.sort((p, q) => p.z - q.z); // also a mezzanine and a roof
   const numbered = list.filter((f) => f.order !== null).sort((p, q) => p.order - q.order);
   return numbered.concat(list.filter((f) => f.order === null));
 }
 
 // Opening one more file whose name has a floor adds or replaces that floor
 // (so floors can also be opened one at a time); anything else replaces the list.
+// So does a floor of the same conversion, whatever its name.
+const named = (f) => f.named ?? f.order !== null; // by its file name
+const joins = (e) => floors.length > 0 && ((named(e) && floors.every((f) => named(f) && !f.from)) || (!!e.set && floors.every((f) => f.set === e.set)));
 function setFloorFiles(entries) {
   if (!entries.length) return;
   let pick;
-  if (entries.length === 1 && entries[0].order !== null && floors.length && floors.every((f) => f.order !== null && !f.from)) {
+  if (entries.length === 1 && joins(entries[0])) {
     const e = entries[0];
     floors = sortFloors(floors.filter((f) => f.label !== e.label).concat(e));
     if (current && current.label === e.label) current = null;
@@ -575,7 +592,7 @@ function setFloorFiles(entries) {
     floors = sortFloors(entries);
     current = null; grouping = null;
     review.single(); review.anew();
-    pick = floors[0];
+    pick = floors.find((f) => f.first) || floors[0];
   }
   debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
   buildPanel();
@@ -583,6 +600,7 @@ function setFloorFiles(entries) {
   if (switching) queued = pick; else selectFloor(floors.indexOf(pick));
 }
 
+let reading = Promise.resolve(); // files picked one after the other are taken in that order
 function setFiles(fileList) {
   const files = [...(fileList || [])];
   const glbs = files.filter((f) => /\.glb$/i.test(f.name));
@@ -590,7 +608,10 @@ function setFiles(fileList) {
     if (files.length) showMessage('glb ファイル（1つのファイルにまとまった glTF）を選んでください。', true);
     return;
   }
-  setFloorFiles(glbs.map((f) => ({ ...floorInfo(f.name), name: f.name, size: f.size, file: f })));
+  debug.loading = true; debug.loaded = false; debug.error = null;
+  const describe = async (f) => ({ ...describeFloor(f.name, await peekFile(f).catch(() => null)), name: f.name, size: f.size, file: f }); // a broken file: said when it is opened
+  reading = reading.then(async () => setFloorFiles(await Promise.all(glbs.map(describe))))
+    .catch((err) => { debug.loading = false; debug.error = String(err && err.message || err); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 }
 
 // Where to start on a floor: the URL, the saved place, or one found in the model.
@@ -695,7 +716,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     if (shape && !plain) switching.height = heightOf(shape);
     standOn(switching, useHash);
     if (shape && floors.length > 1) await weighFloors();
-    if (shape) review.attach(shape, gltf.scene, switching?.label);
+    if (shape) review.attach(shape, gltf.scene, switching?.label); else review.leave();
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
@@ -703,7 +724,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     else showMessage(`読み込みました: ${what}`);
     return true;
   } catch (err) {
-    disposeModel();
+    disposeModel(); review.leave();
     debug.blockedUris = blockedUris.length;
     debug.error = String(err && err.message || err);
     ui.drop.classList.remove('gw-hidden');
@@ -743,7 +764,7 @@ window.addEventListener('drop', (e) => {
     return r.arrayBuffer().then((b) => {
       let name = url.pathname.split('/').pop();
       try { name = decodeURIComponent(name); } catch { /* keep it encoded */ }
-      setFloorFiles([{ ...floorInfo(name), name, size: b.byteLength, buffer: b }]);
+      setFloorFiles([{ ...describeFloor(name, peek(b)), name, size: b.byteLength, buffer: b }]);
     });
   }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 })();
@@ -797,7 +818,7 @@ canvas.addEventListener('dblclick', (e) => {
   if (!model || review.orbiting()) return;
   const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
-  const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+  const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
   const n = hit && worldNormal(hit);
   if (hit && n && n.y > SPEC.floorNormalY) {
     rig.position.set(hit.point.x, hit.point.y, hit.point.z);
@@ -1080,7 +1101,7 @@ function xrStep(dt, inp) {
   if (r && r.ray && model && !xrs.hover && xrs.aimClock > 0.1) {
     xrs.aimClock = 0;
     raycaster.set(r.ray.origin, r.ray.dir); raycaster.far = 30;
-    const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+    const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
     const n = hit && worldNormal(hit);
     xrs.aimPoint = hit && n && n.y > SPEC.floorNormalY ? hit.point.clone() : null;
   } else if (!r || xrs.hover || !model) {
@@ -1155,6 +1176,6 @@ debug.sim = {
 // Offline package: the floors come from the package itself (see skp-html-converter).
 if (window.SHC_PACKAGE) {
   ui.mode.hidden = true;
-  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, triangles: f.triangles, load: f.load })));
+  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, triangles: f.triangles, first: f.first, load: f.load })));
 }
 debug.ready = true;

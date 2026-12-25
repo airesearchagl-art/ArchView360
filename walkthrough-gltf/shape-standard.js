@@ -72,8 +72,18 @@ export function placedTriangles(json) {
 }
 const sceneOf = (json) => (json.scenes || [])[json.scene || 0] || {};
 export const isMarked = (json) => !!(json && sceneOf(json).extras && sceneOf(json).extras.shc);
-// Written by SketchUp itself (or by an exporter made for it), as the file says.
-export const isSketchUp = (json) => !!json && /sketch\s*up/i.test((json.asset && json.asset.generator) || '');
+// The floor that a marked glb says it is, with its height (mm) and the conversion it comes from; null when it says none.
+export function floorOf(json) {
+  const s = isMarked(json) ? sceneOf(json).extras.shc : null;
+  if (!s || typeof s.level !== 'string' || !s.level.trim()) return null;
+  const levels = Array.isArray(s.levels) ? s.levels : []; const own = levels.find((l) => l && l.id === s.level);
+  return { id: s.level, z: own && Number.isFinite(own.fl_mm) ? own.fl_mm : undefined, set: s.version ? `${s.version} ${JSON.stringify(levels.map((l) => l && [l.id, l.fl_mm]))}` : undefined };
+}
+// Written by SketchUp itself (or by an exporter made for it), as the file says. SketchUp 26.2
+// leaves the writing to a built-in exporter that only names itself: "SimLab GLTF".
+const generator = (json) => clean(json && json.asset && json.asset.generator);
+const isSimLab = (json) => /^simlab gltf\b/i.test(generator(json));
+export const isSketchUp = (json) => /sketch\s*up/i.test(generator(json)) || isSimLab(json);
 
 const TYPES = { 5120: Int8Array, 5121: Uint8Array, 5122: Int16Array, 5123: Uint16Array, 5125: Uint32Array, 5126: Float32Array };
 const SIZE = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT4: 16 };
@@ -134,6 +144,11 @@ function collect(json) {
   };
   const solid = (n) => n.mesh !== undefined && json.meshes[n.mesh].primitives.some((p) => (p.mode ?? 4) === 4 && p.attributes.POSITION !== undefined);
   let lines = 0;
+  // SimLab: everything is inside one more wrapper ("Assembly-134"); the faces of a group are on leaves
+  // below it, "Geom3D_" and its name, one per material; and the second and later of one name end in "_1".
+  const sim = isSimLab(json); const all = new Set(nodes.map((n) => clean(n.name)));
+  const nameOf = (n) => { const s = faces(n) ? '' : clean(n.name); const one = s.replace(/_1$/, ''); return sim && one !== s && all.has(one) ? one : s; };
+  const faces = (n) => sim && /^geom3d(?:_|$)/i.test(clean(n.name)) && !(n.children || []).length;
   const stack = [...(sceneOf(json).nodes || nodes.map((_, i) => i))].reverse().map((i) => ({ i, up: new THREE.Matrix4(), trail: [], depth: 0 }));
   while (stack.length) {
     const { i, up, trail, depth } = stack.pop(); const n = nodes[i];
@@ -141,17 +156,16 @@ function collect(json) {
     const m = up.clone().multiply(local(n));
     const kids = n.children || [];
     // The wrapper on top (axes and unit) is not a group of the model.
-    const wrapper = depth === 0 && (sceneOf(json).nodes || []).length === 1 && kids.length > 0 && !named(n.name);
-    const here = wrapper ? trail : [...trail, { node: i, name: clean(n.name) }];
-    if (solid(n)) parts.push({ mesh: n.mesh, matrix: m, trail: here });
+    const wrapper = kids.length > 0 && ((depth === 0 && (sceneOf(json).nodes || []).length === 1 && !named(n.name)) || (sim && depth <= 1 && !trail.length && /^assembly-\d+$/i.test(clean(n.name))));
+    const here = wrapper ? trail : [...trail, { node: i, name: nameOf(n) }];
+    if (solid(n)) parts.push({ meshes: [n.mesh], matrix: m, trail: here });
     if (n.mesh !== undefined) lines += json.meshes[n.mesh].primitives.filter((p) => p.mode === 1 || p.mode === 3).length;
     // A nameless leaf that only holds the faces of the group above belongs to that group.
-    const plain = kids.filter((k) => nodes[k] && solid(nodes[k]) && !(nodes[k].children || []).length && !named(nodes[k].name));
-    const holder = !solid(n) && !wrapper && plain.length === 1 ? plain[0] : null;
-    for (const k of [...kids].reverse()) {
-      if (k === holder) parts.push({ mesh: nodes[k].mesh, matrix: m.clone().multiply(local(nodes[k])), trail: here });
-      else stack.push({ i: k, up: m, trail: here, depth: depth + 1 });
-    }
+    const plain = kids.filter((k) => nodes[k] && solid(nodes[k]) && !(nodes[k].children || []).length && (faces(nodes[k]) || !named(nodes[k].name)));
+    const place = (k) => local(nodes[k]).elements.join();
+    const holders = solid(n) || wrapper || !plain.length ? [] : plain.length === 1 ? plain : plain.filter((k) => faces(nodes[k]) && place(k) === place(plain[0]));
+    if (holders.length) parts.push({ meshes: holders.map((k) => nodes[k].mesh), matrix: m.clone().multiply(local(nodes[holders[0]])), trail: here });
+    for (const k of [...kids].reverse()) if (!holders.includes(k)) stack.push({ i: k, up: m, trail: here, depth: depth + 1 });
   }
   return { parts, lines };
 }
@@ -347,7 +361,7 @@ export async function readStandard(buffer, { name = '', parse } = {}) {
   const { parts, lines } = collect(json);
   if (!parts.length) throw new NotReadable('面のある形が入っていません');
   const mats = materialsOf(json); const none = mats.defs.length;
-  const prims = (part) => json.meshes[part.mesh].primitives.filter((p) => (p.mode ?? 4) === 4 && p.attributes.POSITION !== undefined);
+  const prims = (part) => part.meshes.flatMap((i) => json.meshes[i].primitives).filter((p) => (p.mode ?? 4) === 4 && p.attributes.POSITION !== undefined);
   const corners = (p) => (p.indices === undefined ? json.accessors[p.attributes.POSITION].count : json.accessors[p.indices].count);
   for (const p of parts) p.triangles = prims(p).reduce((s, q) => s + Math.floor(corners(q) / 3), 0);
   const total = parts.reduce((s, p) => s + p.triangles, 0);

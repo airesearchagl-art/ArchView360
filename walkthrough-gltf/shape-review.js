@@ -20,6 +20,7 @@
 
 import * as THREE from 'three';
 import { cut, inFace, outlines } from './section-cap.js';
+import { drawScenes, fovFor, orbitOf, seenIn } from './shape-scenes.js';
 
 const FORMAT = 'shc-model/1';
 const CHANGE = { 追加: 0x16a34a, 寸法: 0xea580c, 移動: 0x2563eb, 属性: 0x9333ea, 材質: 0x9333ea, 削除: 0xdc2626 };
@@ -47,6 +48,7 @@ const CSS = `
 #sr .sr-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #sr button, #sr input[type=text], #sr select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: #1b2230; color: #fff; }
 #sr button { cursor: pointer; }
+#sr button[disabled] { opacity: .55; cursor: default; }
 #sr button[aria-pressed=true] { background: #2563eb; border-color: #2563eb; }
 #sr input[type=text] { width: 100%; box-sizing: border-box; }
 #sr input[type=range] { flex: 1; min-width: 90px; }
@@ -54,6 +56,8 @@ const CSS = `
 #sr .sr-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; flex: none; }
 #sr dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 4px 0; }
 #sr dt { color: #a9b4c4; } #sr dd { margin: 0; overflow-wrap: anywhere; }
+#sr .sr-cat { display: flex; gap: 6px; align-items: center; margin: 2px 0; } #sr .sr-cat label { flex: 1; min-width: 0; }
+#sr .sr-cat label span:first-of-type { overflow-wrap: anywhere; } #sr .sr-cat button { flex: none; padding: 1px 6px; font-size: 12px; }
 #sr .sr-num { color: #a9b4c4; font-variant-numeric: tabular-nums; }
 #sr .sr-note { color: #ffd27a; margin: 0 0 6px; }
 #sr ul { margin: 0; padding: 0; list-style: none; }
@@ -90,8 +94,14 @@ export function seeThrough(map) {
 
 export function createShapeReview(host) {
   const { scene, canvas, renderer } = host;
-  const cam = new THREE.PerspectiveCamera(45, 1, 0.05, 2000);
-  const orbit = { target: new THREE.Vector3(), yaw: 0.7, pitch: 0.6, dist: 20 };
+  const FOV = 45;
+  const wide = new THREE.PerspectiveCamera(FOV, 1, 0.05, 2000); const level = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 2000);
+  let cam = wide;                    // level: a parallel view
+  const orbit = { target: new THREE.Vector3(), yaw: 0.7, pitch: 0.6, dist: 20, roll: 0, fov: FOV, flat: false, aspect: 0 };
+  let at = 0;                        // which view decides what is visible: 0 as exported, n + 1 scene n
+  let sceneNow = -1;                 // the scene button that is pressed, -1 for none
+  let posed = false;                 // the view was set by a scene: joining floors must not move it
+  let loose = false;                 // the same, and its target is SketchUp's: anywhere on the line of sight
   const lights = new THREE.Group();
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sun.position.set(0.5, 1, 0.8);
@@ -114,6 +124,7 @@ export function createShapeReview(host) {
   let fresh = true;
   let refit = false;                 // set when other floors are added or left out
   const seenReference = new Set();   // reference points start hidden
+  let keep = null;                   // after だけ表示 or すべて隠す: the only categories that are on, also on floors that are shown later
 
   // ---- materials: lit. Pushed back a little, so that lines and cut faces win where they coincide.
   const pictures = new Map();        // the same picture comes once per floor: keep one copy on the GPU
@@ -155,6 +166,7 @@ export function createShapeReview(host) {
 
   // ---- cut faces: flat polygons that close every cut solid
   const shown = (category) => !view.hidden.has(category);
+  const drawn = (o) => seenIn(o.userData, at);
   function cutAt(axis) {
     const at = view.section[axis];
     if (at === null) return null;
@@ -162,7 +174,7 @@ export function createShapeReview(host) {
     const list = [];
     for (const part of parts) {
       for (const mesh of meshesOf(part)) {
-        if (!shown(mesh.userData.category)) continue;
+        if (!shown(mesh.userData.category) || !drawn(mesh)) continue;
         mesh.updateWorldMatrix(true, false);
         list.push({ mesh, owner: part, see: !!mesh.material.userData.see });
       }
@@ -220,15 +232,17 @@ export function createShapeReview(host) {
     addPart(info, root, label);
     if (fresh) {
       walking = false; fit([1, 0.75, 1]); fresh = false;
+      if (bounds().isEmpty() && scenes().length) { const n = scenes().findIndex((s) => s.levels.includes(info.level)); if (n >= 0) { sceneNow = n; apply(n); } } // nothing was visible when it was exported
     }
-    if (refit) { fit(); refit = false; }
+    if (refit) { if (posed) place(); else fit(); refit = false; }
     refresh();
   }
 
   function addPart(info, root, label = info.level) {
-    parts.push({ info, root, label }); cuts = [null, null, null];
+    parts.push({ info, root, label }); cuts = [null, null, null]; extent = null;
     for (const m of info.members) {
       if (m.reference && !seenReference.has(m.category)) { seenReference.add(m.category); view.hidden.add(m.category); }
+      if (keep) turn(m.category, keep.has(m.category));
     }
     root.traverse((o) => {
       if (o.isLineSegments) { o.material.dispose(); o.material = new THREE.LineBasicMaterial({ color: 0x20242b, transparent: true, opacity: 0.55 }); }
@@ -240,7 +254,7 @@ export function createShapeReview(host) {
     clearTimeout(capTimer);
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
-    parts = []; selected = null; materials.clear();
+    parts = []; selected = null; materials.clear(); extent = null;
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
     document.body.classList.remove('sr-on');
@@ -265,6 +279,7 @@ export function createShapeReview(host) {
   function memberMesh(part, index, mat) {
     const g = new THREE.Group();
     for (const o of meshesOf(part)) {
+      if (!drawn(o)) continue;
       for (const [i, start, count] of o.userData.ranges) {
         if (i !== index) continue;
         const geo = new THREE.BufferGeometry();
@@ -287,7 +302,7 @@ export function createShapeReview(host) {
   function groupMeshes(part, mat) { // one mesh per mesh, however many members
     const out = [];
     for (const o of meshesOf(part)) {
-      const list = o.userData.ranges.filter(([i]) => inSelection(part, i)); if (!list.length) continue;
+      const list = !drawn(o) || !shown(o.userData.category) ? [] : o.userData.ranges.filter(([i]) => inSelection(part, i)); if (!list.length) continue;
       const src = o.geometry.index.array; const idx = new Uint32Array(list.reduce((s, r) => s + r[2], 0)); let n = 0;
       for (const [, start, count] of list) { idx.set(src.subarray(start, start + count), n); n += count; }
       const geo = new THREE.BufferGeometry();
@@ -323,16 +338,17 @@ export function createShapeReview(host) {
     return out;
   }
 
+  const lay = (list) => { for (const o of list) extra.add(o); }; // often none: what is hidden has no meshes
   function rebuild() {
     clear(extra);
     for (const p of parts) {
       p.root.traverse((o) => {
         if (o.userData.category === undefined) return;
-        o.visible = !view.hidden.has(o.userData.category) && (!o.userData.edges || view.edges);
+        o.visible = !view.hidden.has(o.userData.category) && (!o.userData.edges || view.edges) && drawn(o);
       });
       if (view.changes) {
         p.info.members.forEach((m, i) => {
-          if (m.change && !view.hidden.has(m.category)) extra.add(...memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
+          if (m.change && !view.hidden.has(m.category) && seenIn(m, at)) lay(memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
         });
         for (const r of p.info.removed) {
           const [a, b] = r.bbox_mm.map((q) => toWorld(q));
@@ -342,10 +358,10 @@ export function createShapeReview(host) {
           extra.add(h);
         }
       }
-      if (view.spaces) p.info.spaces.forEach((s, n) => extra.add(...spaceMeshes(s, n)));
+      if (view.spaces) p.info.spaces.forEach((s, n) => lay(spaceMeshes(s, n)));
     }
-    if (selected && selected.group !== undefined) extra.add(...groupMeshes(selected.part, overlay(PICK, 0.65)));
-    else if (selected && selected.part) extra.add(...memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
+    if (selected && selected.group !== undefined) lay(groupMeshes(selected.part, overlay(PICK, 0.65)));
+    else if (selected && selected.part && shown(selected.part.info.members[selected.index].category)) lay(memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
     cuts = [null, null, null]; // the shown categories may have changed
     applySection();
   }
@@ -409,7 +425,7 @@ export function createShapeReview(host) {
     if (!t) return null;
     for (const exact of [true, false]) {
       for (const part of parts) {
-        const index = part.info.members.findIndex((m) => (exact ? m.id.toLowerCase() === t : m.id.toLowerCase().includes(t)));
+        const index = part.info.members.findIndex((m) => seenIn(m, at) && (exact ? m.id.toLowerCase() === t : m.id.toLowerCase().includes(t)));
         if (index >= 0) return { part, index };
       }
     }
@@ -419,19 +435,27 @@ export function createShapeReview(host) {
   // ---- view from outside
   const camera = () => (walking || host.xrActive() ? host.walkCamera : cam);
   function place() {
-    const cp = Math.cos(orbit.pitch);
-    cam.position.set(Math.sin(orbit.yaw) * cp, Math.sin(orbit.pitch), Math.cos(orbit.yaw) * cp).multiplyScalar(orbit.dist).add(orbit.target);
+    const cp = Math.cos(orbit.pitch); const aspect = (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight);
+    const box = extent || (extent = bounds()); const mid = box.isEmpty() ? orbit.target : box.getCenter(new THREE.Vector3()); const size = box.isEmpty() ? 0 : box.getSize(new THREE.Vector3()).length();
+    cam = orbit.flat ? level : wide;
+    // A parallel view looks the same from any distance: stand outside, so that nothing is behind the eye.
+    const away = orbit.flat ? Math.max(orbit.dist, orbit.target.distanceTo(mid) + size) : orbit.dist;
+    cam.position.set(Math.sin(orbit.yaw) * cp, Math.sin(orbit.pitch), Math.cos(orbit.yaw) * cp).multiplyScalar(away).add(orbit.target);
     cam.up.set(0, 1, 0);
     if (cp < 1e-3) cam.up.set(-Math.sin(orbit.yaw), 0, -Math.cos(orbit.yaw)); // straight down: north stays up
-    cam.near = Math.max(0.02, orbit.dist / 1000); cam.far = orbit.dist * 20 + 200;
-    cam.aspect = (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight);
+    cam.near = Math.max(0.02, (box.containsPoint(cam.position) ? 0 : orbit.dist) / 1000);
+    cam.far = Math.max(orbit.dist * 20 + 200, cam.position.distanceTo(mid) + size);
+    const fov = fovFor(orbit, aspect);
+    if (orbit.flat) { cam.top = orbit.dist * Math.tan(THREE.MathUtils.degToRad(fov / 2)); cam.bottom = -cam.top; cam.right = cam.top * aspect; cam.left = -cam.right; } else { cam.fov = fov; cam.aspect = aspect; }
     cam.updateProjectionMatrix();
     cam.lookAt(orbit.target);
+    if (orbit.roll) cam.rotateZ(orbit.roll);
   }
+  let extent = null;                 // what place() needs of bounds(): kept until the shown members change
   function bounds() {
     const b = new THREE.Box3();
     const v = new THREE.Vector3();
-    for (const p of parts) for (const m of p.info.members) if (!m.reference) for (const q of m.bbox_mm) b.expandByPoint(toWorld(q, v));
+    for (const p of parts) for (const m of p.info.members) if (!m.reference && seenIn(m, at)) for (const q of m.bbox_mm) b.expandByPoint(toWorld(q, v));
     return b;
   }
   function fit(dir) {
@@ -439,7 +463,8 @@ export function createShapeReview(host) {
     if (b.isEmpty()) return;
     b.getCenter(orbit.target);
     const r = b.getSize(new THREE.Vector3()).length() / 2;
-    orbit.dist = Math.max(1, r / Math.sin(THREE.MathUtils.degToRad(cam.fov / 2)));
+    Object.assign(orbit, { roll: 0, fov: FOV, aspect: 0 }); posed = false; loose = false; extent = null; // parallel or not: as it is
+    orbit.dist = Math.max(1, r / Math.sin(THREE.MathUtils.degToRad(FOV / 2)));
     if (dir) {
       orbit.yaw = Math.atan2(dir[0], dir[2]);
       orbit.pitch = Math.atan2(dir[1], Math.hypot(dir[0], dir[2]));
@@ -447,11 +472,75 @@ export function createShapeReview(host) {
     place();
   }
 
+  // Perspective or parallel, by hand. Both show the same size at the target, so only the target
+  // matters: what is in the middle of the window (the view itself does not move by this).
+  function project(flat) {
+    if (walking || orbit.flat === flat) return;
+    if (loose) {
+      cam.updateMatrixWorld();
+      ray.setFromCamera(new THREE.Vector2(0, 0), cam);
+      ray.near = orbit.flat ? 0 : 0.2; // not the wall the eye stands in
+      const hit = pickRay(); ray.near = 0; const b = bounds(); const from = orbit.flat ? orbit.target : cam.position;
+      const p = hit ? hit.point : b.isEmpty() ? null : b.getCenter(new THREE.Vector3());
+      const depth = p ? ray.ray.direction.dot(p.clone().sub(from)) : 0;
+      if (orbit.flat) orbit.target.addScaledVector(ray.ray.direction, depth);
+      else if (depth > 0.2) { orbit.target.copy(from).addScaledVector(ray.ray.direction, depth); orbit.dist = depth; }
+      loose = false;
+    }
+    orbit.flat = flat;
+    place();
+  }
+
+  // ---- the scenes of the SketchUp model
+  const scenes = () => (parts[0] && parts[0].info.scenes) || [];
+  // Floors that the pressed scene shows and that are not opened (on Quest the files are opened one at a time).
+  function closedFloors() {
+    const s = scenes()[sceneNow]; const have = new Set(host.floors().map((f) => f.label));
+    return (s && s.shows ? s.levels : []).filter((l) => !have.has(l) && !parts.some((p) => p.info.level === l));
+  }
+  const base = () => new Set(seenReference); // also those of a floor that is not loaded now: it may join
+  // A scene puts everything back as it was saved, like in SketchUp: what is visible and the view.
+  // What it does not save stays as it is. -1: as exported.
+  function goScene(n) {
+    const s = scenes()[n];
+    if (n >= 0 && !s) return;
+    if (host.busy()) { host.message('読み込みが終わってから、もう一度押してください。'); return; }
+    sceneNow = n; walking = false;
+    apply(n);
+    refresh();
+    // The floors that the scene shows, all together: a scene is of the whole building.
+    const have = new Set(host.floors().map((f) => f.label));
+    const closed = closedFloors(); // the panel keeps saying it: this message gives way to that of the next load
+    if (closed.length) host.message(`このシーンに出る階のうち、${closed.join('・')}はまだ開いていません。`);
+    const want = new Set((s && s.shows ? s.levels : []).filter((l) => have.has(l)));
+    if (!want.size || have.size < 2) return;
+    const missing = [...want].some((l) => !shownFloors().includes(l));
+    if (missing && heavy(weigh(want))) { picked = want; refresh(); host.message('このシーンは複数の階にまたがり、大きいので、読み込む前に止めました。右の「階を重ねる」で、読み込むかを選べます。'); return; }
+    if (want.size > 1) showFloors(want);
+    else if (missing || together) { picked = null; together = null; refit = true; host.reload(want); }
+  }
+  // What is visible and the view of scene n, without loading anything.
+  function apply(n) {
+    const s = scenes()[n];
+    if (!s || s.shows) {
+      at = n + 1; extent = null; keep = null;
+      view.hidden = base(); view.section = [null, null, null]; view.flip = [false, false, false]; view.changes = false;
+      if (selected && selected.part && !seenIn(selected.part.info.members[selected.index], at)) selected = null;
+      host.regrid();
+    }
+    if (!s) { orbit.flat = false; fit([1, 0.75, 1]); } // as it opened
+    else {
+      const o = s.camera && orbitOf(s.camera, FOV);
+      if (o) { orbit.target.copy(o.target); delete o.target; Object.assign(orbit, o); loose = true; }
+      posed = true; place();
+    }
+  }
+
   const touches = new Map();
   let press = null;
   const orbiting = () => on && !walking && !host.xrActive();
   function pan(dx, dy) {
-    const k = (2 * orbit.dist * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))) / (canvas.clientHeight || window.innerHeight);
+    const k = (2 * orbit.dist * Math.tan(THREE.MathUtils.degToRad(fovFor(orbit, (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight)) / 2))) / (canvas.clientHeight || window.innerHeight);
     orbit.target.addScaledVector(new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0), -dx * k)
       .addScaledVector(new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1), dy * k);
   }
@@ -470,10 +559,10 @@ export function createShapeReview(host) {
     if (touches.size === 2) {
       const o = [...touches].find(([id]) => id !== e.pointerId)[1];
       const before = Math.hypot(t.x - o.x, t.y - o.y); const after = Math.hypot(e.clientX - o.x, e.clientY - o.y);
-      if (before > 1 && after > 1) orbit.dist = THREE.MathUtils.clamp(orbit.dist * (before / after), 0.2, 1500);
+      if (before > 1 && after > 1) orbit.dist = THREE.MathUtils.clamp(orbit.dist * (before / after), Math.min(0.2, orbit.dist), Math.max(1500, orbit.dist));
       pan(dx / 2, dy / 2);
     } else if (t.pan) pan(dx, dy);
-    else { orbit.yaw -= dx * 0.006; orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.006, -Math.PI / 2, Math.PI / 2); }
+    else { orbit.roll = 0; orbit.yaw -= dx * 0.006; orbit.pitch = THREE.MathUtils.clamp(orbit.pitch + dy * 0.006, -Math.PI / 2, Math.PI / 2); }
     t.x = e.clientX; t.y = e.clientY;
     place();
   });
@@ -488,16 +577,31 @@ export function createShapeReview(host) {
   canvas.addEventListener('wheel', (e) => {
     if (!orbiting()) return;
     e.preventDefault();
-    orbit.dist = THREE.MathUtils.clamp(orbit.dist * Math.exp(Math.sign(e.deltaY) * 0.12), 0.2, 1500);
+    orbit.dist = THREE.MathUtils.clamp(orbit.dist * Math.exp(Math.sign(e.deltaY) * 0.12), Math.min(0.2, orbit.dist), Math.max(1500, orbit.dist));
     place();
   }, { passive: false });
 
   // ---- panel
   const categories = () => {
     const c = new Map();
-    for (const p of parts) for (const m of p.info.members) c.set(m.category, (c.get(m.category) || 0) + 1);
+    for (const p of parts) for (const m of p.info.members) if (seenIn(m, at)) c.set(m.category, (c.get(m.category) || 0) + 1);
     return [...c].sort((a, b) => a[0].localeCompare(b[0], 'ja'));
   };
+  // One category alone, without unticking the others one by one. Everything: as it opened, so
+  // the reference points of a marked glb stay off.
+  // What is off stays off on the floors that are not loaded now: they have categories of their own.
+  function turn(c, on) { if (on) view.hidden.delete(c); else view.hidden.add(c); if (keep) { if (on) keep.add(c); else keep.delete(c); } }
+  function showOnly(...list) { keep = new Set(list); for (const p of parts) for (const m of p.info.members) turn(m.category, keep.has(m.category)); refresh(); }
+  function showAll() { keep = null; view.hidden = plain() ? new Set() : base(); refresh(); }
+  function hideAll() { showOnly(); }
+  function categoryRows() {
+    const list = categories(); const lit = list.filter(([c]) => shown(c));
+    return [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'data-k': 'all', on: { click: showAll } }, 'すべて表示'), el('button', { type: 'button', 'data-k': 'none', on: { click: hideAll } }, 'すべて隠す')),
+      ...(keep && keep.size && !list.some(([c]) => keep.has(c)) ? [el('p', { className: 'sr-warn' }, `部位${[...keep].map((c) => `「${c}」`).join('')}は、この表示にはありません。`)] : []),
+      ...list.map(([c, n], i) => { const alone = list.length > 1 && lit.length === 1 && lit[0][0] === c;
+        return el('div', { className: 'sr-cat' }, check(c, shown(c), (v) => turn(c, v), el('span', { className: 'sr-num', style: 'flex:none' }, String(n))),
+          el('button', { type: 'button', 'data-k': `only${i}`, 'aria-pressed': String(alone), 'aria-label': `${c}だけ表示`, title: alone ? 'もう一度押すと、すべて表示' : `${c}だけ表示`, on: { click: () => (alone ? showAll() : showOnly(c)) } }, 'だけ表示')); })];
+  }
   // ---- several floors together (an atrium, a stair well)
   const weigh = (labels) => {
     const list = host.floors().filter((f) => labels.has(f.label));
@@ -536,6 +640,16 @@ export function createShapeReview(host) {
   }
   const check = (label, checked, change, ...more) => el('label', {}, el('input', { type: 'checkbox', checked, on: { change: (e) => { change(e.target.checked); refresh(); } } }), el('span', {}, label), ...more);
 
+  // What is selected stays selected when its category is switched off (and can be found by its ID),
+  // but it is not drawn: say so, instead of lighting up something that is not there.
+  function hiddenNote() {
+    if (!selected || !selected.part) return [];
+    const off = [...new Set(selected.part.info.members.filter((m, i) => inSelection(selected.part, i) && !shown(m.category)).map((m) => m.category))];
+    if (!off.length) return [];
+    const names = off.map((c) => `「${c}」`).join('');
+    return [el('p', { className: 'sr-warn', 'data-off': off.join(' ') }, `部位${names}を隠しているので、${selected.group === undefined ? '' : 'その部材は'}モデルに出ていません。`),
+      el('div', { className: 'sr-row' }, el('button', { type: 'button', on: { click: () => { for (const c of off) turn(c, true); refresh(); } } }, `${names}を表示`))];
+  }
   function details() {
     if (!selected) return [el('div', { className: 'sr-num' }, 'モデルを押すと、部材の情報が出ます。')];
     const row = (k, v) => [el('dt', {}, k), el('dd', {}, String(v))];
@@ -577,10 +691,8 @@ export function createShapeReview(host) {
       ...(s.spanning ? [el('div', { className: 'sr-num' }, `いくつかの階にまたがる部材：${s.spanning}（通る階のすべてに出ます）`)] : [])];
   }
   function plainGroups(s) {
-    const all = categories().map(([c]) => c);
     return [el('div', { className: 'sr-row' }, el('span', { className: 'sr-num' }, '分け方'),
-      el('select', { 'aria-label': '部位の分け方', 'data-k': 'group', on: { change: (e) => { view.hidden.clear(); host.standard.group(e.target.value); } } }, ...s.ways.map((w) => el('option', { value: w.key, selected: w.key === s.grouping }, w.label)))),
-    el('div', { className: 'sr-row' }, el('button', { type: 'button', on: { click: () => { view.hidden.clear(); refresh(); } } }, 'すべて表示'), el('button', { type: 'button', on: { click: () => { view.hidden = new Set(all); refresh(); } } }, 'すべて隠す'))];
+      el('select', { 'aria-label': '部位の分け方', 'data-k': 'group', on: { change: (e) => { keep = null; view.hidden.clear(); host.standard.group(e.target.value); } } }, ...s.ways.map((w) => el('option', { value: w.key, selected: w.key === s.grouping }, w.label))))];
   }
   const plainFile = (s) => [el('h2', {}, '開いたファイル'),
     el('dl', {}, el('dt', {}, '名前'), el('dd', {}, s.file), el('dt', {}, '作ったソフト'), el('dd', {}, s.generator || '記録なし'), el('dt', {}, '全体の大きさ'), el('dd', {}, `${s.size_m.map((v) => v.toFixed(2)).join(' × ')} m（X×Y×Z）`)),
@@ -594,24 +706,28 @@ export function createShapeReview(host) {
     const focus = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.k : null;
     panel.hidden = false;
     document.body.classList.add('sr-on');
-    const info = parts[0].info;
-    const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference));
+    const info = parts[0].info; const closed = closedFloors();
+    drawScenes(host.sceneBar, scenes(), sceneNow, goScene);
+    const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference && seenIn(m, at)));
     const b = bounds();
     const range = [[b.min.x, b.max.x], [-b.max.z, -b.min.z], [b.min.y, b.max.y]].map((r) => r.map((v) => Math.round(v * 1000)));
     const changed = info.previous_version ? parts.flatMap((p) => [...p.info.members.filter((m) => m.change).map((m) => m.change[0]), ...p.info.removed.map(() => '削除')]) : [];
     const views = [['全体', [1, 0.75, 1]], ['上', [0, 1, 0]], ['南', [0, 0, 1]], ['北', [0, 0, -1]], ['東', [1, 0, 0]], ['西', [-1, 0, 0]]];
     panel.replaceChildren(
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),
-      el('h2', {}, '選んだもの'), ...details(),
+      ...(closed.length ? [el('p', { className: 'sr-warn', 'data-closed': closed.join(' ') }, `シーン「${scenes()[sceneNow].name}」に出る${closed.join('・')}は、まだ開いていません。ファイルを開いてから、シーンをもう一度押すと出ます。`)] : []),
+      el('h2', {}, '選んだもの'), ...hiddenNote(), ...details(),
       el('h2', {}, '見る向き'),
       el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t)),
         el('button', { type: 'button', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く')),
+      el('div', { className: 'sr-row', role: 'group', 'aria-label': '見え方', style: 'margin-top:6px' }, ...[['遠近法', false], ['平行投影', true]].map(([t, flat]) => // walking is always in perspective
+        el('button', { type: 'button', 'data-k': `p${Number(flat)}`, 'aria-pressed': String(flat === (orbit.flat && !walking)), disabled: walking, title: walking ? '「中を歩く」の間は遠近法です' : '', on: { click: () => { project(flat); refresh(); } } }, t))),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
       ...floorRows(),
       ...(plain() ? plainFloors(info.standard) : []),
       el('h2', {}, `部位（${members.length}部材）`),
       ...(plain() ? plainGroups(info.standard) : []),
-      ...categories().map(([c, n]) => check(c, !view.hidden.has(c), (v) => { if (v) view.hidden.delete(c); else view.hidden.add(c); }, el('span', { className: 'sr-num', style: 'flex:none' }, String(n)))),
+      ...categoryRows(),
       el('h2', {}, '断面（mm）'),
       ...['X', 'Y', 'Z'].map((ax, i) => {
         const cut = view.section[i] !== null;
@@ -630,7 +746,7 @@ export function createShapeReview(host) {
       el('h2', {}, plain() ? '名前で探す' : 'IDで探す'),
       el('input', { type: 'text', placeholder: plain() ? '例：柱' : '例：C-111', 'aria-label': plain() ? '部材の名前' : '部材のID', 'data-k': 'id', on: { keydown: (e) => { if (e.key !== 'Enter') return; const f = find(e.target.value); if (f) select(f); else host.message(`この表示の中に、その${plain() ? '名前' : 'ID'}はありません。`); } } }),
       ...(plain() ? plainFile(info.standard) : [el('h2', {}, 'この版'),
-      el('dl', {}, el('dt', {}, '版'), el('dd', {}, info.version), el('dt', {}, '元のSKP'), el('dd', {}, `${info.source_sha256.slice(0, 12)}…（SHA-256）`),
+      el('dl', {}, el('dt', {}, '版'), el('dd', {}, info.version), ...(/^[0-9a-f]{64}$/i.test(info.source_sha256) ? [el('dt', {}, '元のSKP'), el('dd', {}, `${info.source_sha256.slice(0, 12)}…（SHA-256）`)] : []), // left out by the converter: nothing to say
         ...(info.previous_version ? [el('dt', {}, '前の版'), el('dd', {}, info.previous_version)] : []))]),
       ...(host.selfCheck ? [el('button', { type: 'button', on: { click: host.selfCheck } }, '自己点検（結果を保存）')] : []),
     );
@@ -642,12 +758,14 @@ export function createShapeReview(host) {
   place();
   return {
     material, attach, detach, camera, orbiting, addPart,
+    drawn,
     get active() { return on; },
     get walking() { return walking; },
     get together() { return together; },
-    single() { picked = null; together = null; refit = true; }, // a floor button: that floor alone
+    single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; }, // other files are opened
+    anew() { fresh = true; keep = null; view.hidden.clear(); seenReference.clear(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
+    leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize: place,
     // for tests and the self check
@@ -656,6 +774,7 @@ export function createShapeReview(host) {
         visible: parts.flatMap((p) => { const s = new Set(); for (const o of meshesOf(p)) if (o.visible) for (const r of o.userData.ranges) s.add(p.info.members[r[0]].id); return [...s]; }),
         selected: selected && (selected.space ? selected.space.id : selected.part.info.members[selected.index].id), overlays: extra.children.length }),
       members: () => parts.flatMap((p) => p.info.members),
+      scene: goScene, scenes, view: () => { cam.updateMatrixWorld(); return { scene: sceneNow, at, flat: orbit.flat, matrix: cam.matrixWorld.toArray(), projection: cam.projectionMatrix.toArray(), eye: cam.position.toArray() }; },
       // the cut faces, in mm: area by member, and the members that do not close
       caps: () => cuts.map((k) => k && { at: k.at, open: [...new Set(k.open.map((o) => o.owner.info.members[o.member].id))], lines: k.lines.length / 2,
         faces: k.faces.map((f) => ({ id: f.owner.info.members[f.member].id, see: f.see, area: (f.area - f.holes.reduce((s, h) => s + Math.abs(h.reduce((t, a, i) => { const b = h[(i + 1) % h.length]; return t + a[0] * b[1] - b[0] * a[1]; }, 0)) / 2, 0)) * 1e6, box: f.box.map((x) => x * 1000), holes: f.holes.length,
@@ -664,9 +783,9 @@ export function createShapeReview(host) {
       floors: (labels) => showFloors(labels && new Set(labels)), heavy: (labels) => heavy(weigh(new Set(labels))), limits: HEAVY,
       // drawn boxes in the model's mm: the picked member, the spaces
       boxes: () => extra.children.filter((o) => o.isMesh).map((o) => { const b = drawnBox(o); return { space: o.userData.space && o.userData.space.id, min: [b.min.x, -b.max.z, b.min.y].map((v) => v * 1000), max: [b.max.x, -b.min.z, b.max.y].map((v) => v * 1000) }; }),
-      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') view.hidden = new Set(v); else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
+      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') { keep = null; view.hidden = new Set(v); } else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
       ray(from, to) { toWorld(from, ray.ray.origin); ray.ray.direction.copy(toWorld(to)).sub(ray.ray.origin).normalize(); ray.near = 0; ray.far = Infinity; const h = pickRay(); if (h) select(h); return h && { id: h.part.info.members[h.index].id, point_mm: [h.point.x * 1000, -h.point.z * 1000, h.point.y * 1000] }; },
-      find: (t) => { const f = find(t); if (f) select(f); return !!f; }, pickAt, select, fit, orbit, place, camera,
+      find: (t) => { const f = find(t); if (f) select(f); return !!f; }, pickAt, select, fit, orbit, place, camera, project,
     },
   };
 }

@@ -20,6 +20,17 @@
     .gw-bar input[type=file] { display: none; }
     .gw-floors { display: inline-flex; gap: 4px; }
     .gw-floors[hidden] { display: none; }
+    .gw-scenes { display: flex; align-items: center; gap: 4px; flex: 1 1 0; min-width: 140px; overflow-x: auto; scrollbar-width: thin; padding: 2px; }
+    .gw-scenes[hidden] { display: none; }
+    .gw-scenes button { flex: none; max-width: 14em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .gw-bar.gw-has-scenes { flex-wrap: nowrap; }
+    .gw-has-scenes > * { flex-shrink: 0; }
+    .gw-has-scenes > .gw-scenes { flex-shrink: 1; }
+    .gw-has-scenes > .gw-floors { flex-shrink: 1; min-width: 90px; overflow-x: auto; scrollbar-width: thin; }
+    .gw-has-scenes > .gw-floors button { flex: none; }
+    /* not wide enough for one row: the scenes get a row of their own, beside the panel (#sr) */
+    @media (max-width: 1100px) { .gw-bar.gw-has-scenes { flex-wrap: wrap; } .gw-has-scenes > .gw-scenes { flex-basis: 100%; margin-right: 304px; } }
+    @media (max-width: 640px) { .gw-has-scenes > .gw-scenes { margin-right: 0; } }
     #gw-drop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 1;
       pointer-events: none; text-align: center; line-height: 1.8; font-size: 15px; color: #ccc; padding: 24px; }
     #gw-drop.gw-hidden { display: none; }
@@ -51,6 +62,7 @@
     <button type="button" id="gw-reset" disabled>開始位置へ</button>
     <button type="button" id="gw-save-start" disabled>ここを開始位置に</button>
     <button type="button" id="gw-vr" class="gw-primary" disabled>VRで歩く</button>
+    <span id="gw-scenes" class="gw-scenes" role="group" aria-label="シーン" hidden></span>
   </div>
   <div id="gw-drop">glb ファイルをここにドロップするか、「glbを開く」で選んでください。<br>
     階ごとの glb（名前に 1F・2F… を含むもの）は、1 つずつ選ぶたびにその階が足され、切り替えられます（パソコンではまとめて選んでも可）。<br>

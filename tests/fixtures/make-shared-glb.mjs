@@ -14,8 +14,8 @@ export const CHAIRS = [ // mm, Z up
   { id: 'CH-4', matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1.5, 0, 5000, 1000, 0, 1], bbox_mm: [[5000, 1000, 0], [5600, 1400, 1200]] },
 ];
 
-// extra: so many more places of the loose block, to make a small file heavy to draw.
-export function sharedGlb({ change = false, extra = 0 } = {}) {
+// The parts of a glb, filled box by box.
+export function store() {
   const bin = []; let size = 0; const views = []; const accessors = []; const meshes = []; const nodes = [];
   const add = (array, type) => {
     const b = Buffer.from(array.buffer); const n = array.length / { SCALAR: 1, VEC3: 3 }[type]; views.push({ buffer: 0, byteOffset: size, byteLength: b.length }); bin.push(b); size += b.length;
@@ -37,6 +37,15 @@ export function sharedGlb({ change = false, extra = 0 } = {}) {
     meshes.push({ primitives: [{ attributes: { POSITION: add(Float32Array.from(pos), 'VEC3'), NORMAL: add(Float32Array.from(nor), 'VEC3') }, indices: add(Uint32Array.from(idx), 'SCALAR'), material }] });
     return { mesh: meshes.length - 1, spans };
   }
+  const paint = (r, g, b) => ({ doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: 0 } });
+  const file = (shc, materials) => pack({ asset: { version: '2.0', generator: 'make-shared-glb.mjs (test)' }, scene: 0, scenes: [{ nodes: [nodes.push({ children: nodes.map((_, i) => i) }) - 1], extras: { shc } }],
+    nodes, meshes, materials: materials.map((c) => paint(...c)), accessors, bufferViews: views, buffers: [{ byteLength: size }] }, Buffer.concat(bin));
+  return { nodes, solid, file };
+}
+
+// extra: so many more places of the loose block, to make a small file heavy to draw.
+export function sharedGlb({ change = false, extra = 0 } = {}) {
+  const { nodes, solid, file } = store();
   const members = [{ id: 'FL-1', category: '床', level: '1F', bbox_mm: [[0, 0, -200], [8000, 4000, 0]] }, { id: 'WA-1', category: '壁', level: '1F', bbox_mm: [[0, 3850, 0], [8000, 4000, 2500]] },
     ...CHAIRS.map(({ id, bbox_mm }, i) => ({ id, category: '家具', level: '1F', bbox_mm, ...(change && i === 1 ? { change: ['移動'] } : {}) }))];
   const body = solid([box(0, 0, -200, 8000, 4000, 200), box(0, 3850, 0, 8000, 150, 2500)], 0);
@@ -48,8 +57,6 @@ export function sharedGlb({ change = false, extra = 0 } = {}) {
   });
   const block = solid([box(6500, 1000, 0, 500, 500, 500)], 1).mesh;
   for (let i = 0; i <= extra; i++) nodes.push({ mesh: block });
-  nodes.push({ children: nodes.map((_, i) => i) });
   const shc = { format: 'shc-model/1', level: '1F', version: 'test', source_sha256: '0'.repeat(64), previous_version: change ? 'before' : null, levels: [{ id: '1F', name: '1階', fl_mm: 0 }], unit: 'mm', references: {}, members, removed: [], spaces: [] };
-  const paint = (r, g, b) => ({ doubleSided: true, pbrMetallicRoughness: { baseColorFactor: [r, g, b, 1], metallicFactor: 0 } });
-  return pack({ asset: { version: '2.0', generator: 'make-shared-glb.mjs (test)' }, scene: 0, scenes: [{ nodes: [nodes.length - 1], extras: { shc } }], nodes, meshes, materials: [paint(0.6, 0.6, 0.6), paint(0.6, 0.3, 0.1)], accessors, bufferViews: views, buffers: [{ byteLength: size }] }, Buffer.concat(bin));
+  return file(shc, [[0.6, 0.6, 0.6], [0.6, 0.3, 0.1]]);
 }
