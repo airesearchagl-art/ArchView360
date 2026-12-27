@@ -127,3 +127,70 @@ test('automatic doors: never in VR', async ({ page }) => {
   await page.evaluate(() => window.__gw.sim.end());
   await stands(page, 'd01', 1);
 });
+
+// ---- shutters
+const shutters = async (page) => (await visible(page)).split(' ').filter((x) => /^S[HC]-/.test(x)).join(' ');
+const eye = (page) => page.evaluate(() => JSON.stringify([window.__gw.pose(), window.__gw.currentFloor, window.__gw.review.state().walking]));
+const TABLE = [['開放', 'SH-1 SH-2 SH-3'], ['閉鎖', 'SC-1 SC-2 SH-1 SH-2 SH-3'], ['非表示', ''], ['シーンに戻す', 'SH-1 SH-2 SH-3']];
+
+for (const keys of [true, false]) {
+  test(`shutters: up, down, away and back, ${keys ? 'with IDs' : 'by category'}; the eye and the rest stay`, async ({ page }) => {
+    const errors = await open(page, { keys, places: { '1F': [4.5, 0, -4.6] } });
+    for (const walking of [true, false]) {
+      await button(page, walking ? '中を歩く' : '全体').click();
+      const before = await eye(page); const rest = (await visible(page)).replace(/S[HC]-\d ?/g, '');
+      for (const [name, want] of TABLE) {
+        await button(page, name).click();
+        expect(await shutters(page)).toBe(want);
+        expect((await visible(page)).replace(/S[HC]-\d ?/g, '')).toBe(rest);
+        expect(await eye(page)).toBe(before);
+        await expect(button(page, name)).toHaveAttribute('aria-pressed', 'true');
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+}
+
+test('shutters: a curtain that is down can be picked and cut; up, it is not there for anything', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(() => window.__gw.review.find('SC-1'))).toBe(false);
+  await button(page, '閉鎖').click();
+  expect(await page.evaluate(() => window.__gw.review.ray([3000, 5000, 1000], [3000, 8000, 1000]).id)).toBe('SC-1');
+  const cut = () => page.evaluate(() => window.__gw.review.caps()[2].faces.some((f) => f.id === 'SC-1'));
+  await page.evaluate(() => window.__gw.review.section(2, 1000));
+  expect(await cut()).toBe(true);
+  await button(page, '開放').click();
+  expect(await cut()).toBe(false);
+  expect(await page.evaluate(() => window.__gw.review.state().overlays)).toBe(0);
+  await expect(page.locator('#sr [data-away]')).toBeVisible();
+});
+
+test('shutters: one alone; a scene takes it back; a category that is off wins and is named', async ({ page }) => {
+  await open(page, { levels: ['1F', '2F'] });
+  const list = page.locator('#sr [data-k="shutter"]');
+  await list.selectOption({ label: '1F　s03' });
+  await expect(button(page, '閉鎖')).toBeDisabled();
+  await list.selectOption({ label: '1F　s02' });
+  await button(page, '閉鎖').click();
+  expect(await shutters(page)).toBe('SC-2 SH-1 SH-2 SH-3');
+  await page.locator('#sr .sr-cat', { has: page.getByText('シャッター幕', { exact: true }) }).locator('input').uncheck();
+  expect(await shutters(page)).toBe('SH-1 SH-2 SH-3');
+  await button(page, '「シャッター幕」を表示').click();
+  expect(await shutters(page)).toBe('SC-2 SH-1 SH-2 SH-3');
+  await scene(page, '視点だけ');
+  expect(await shutters(page)).toBe('SC-2 SH-1 SH-2 SH-3');
+  await scene(page, 'シャッターを閉じた姿');
+  expect(await shutters(page)).toBe('SC-1 SC-2 SH-1 SH-2 SH-3');
+  await scene(page, '元の表示');
+  expect(await shutters(page)).toBe('SH-1 SH-2 SH-3');
+});
+
+test('shutters: another floor keeps its own; off with ?off=shutters', async ({ page }) => {
+  await open(page, { levels: ['1F', '2F'] });
+  await button(page, '閉鎖').click();
+  await button(page, '全階を表示').click(); await settled(page);
+  expect(await page.evaluate(() => window.__gw.review.shutters().map((s) => `${s.level}${s.id}:${s.state}`))).toEqual(['1Fs01:closed', '1Fs02:closed', '1Fs03:null', '2Fs01:null']);
+  await open(page, { query: '?off=shutters' });
+  await expect(button(page, '閉鎖')).toHaveCount(0);
+  expect(await shutters(page)).toBe('SH-1 SH-2 SH-3');
+});

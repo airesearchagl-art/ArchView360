@@ -796,7 +796,7 @@ ui.saveStart.addEventListener('click', () => {
 const keys = new Set();
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight']);
 window.addEventListener('keydown', (e) => {
-  if (review.active && (review.orbiting() || e.target.closest?.('input'))) return; // typing an ID, or looking from outside
+  if (review.active && (review.orbiting() || e.target.closest?.('input, select'))) return; // typing an ID, choosing in a list, or looking from outside
   if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));

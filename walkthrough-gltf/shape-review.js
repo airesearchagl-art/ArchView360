@@ -23,6 +23,7 @@ import { cut, inFace, outlines } from './section-cap.js';
 import { drawScenes, fovFor, orbitOf, seenIn } from './shape-scenes.js';
 import { NONE, createTags, folderKey, markKey, readTags, tagRows } from './shape-tags.js';
 import { createDoors, isLeaf } from './shape-doors.js';
+import { createShutters, isCurtain } from './shape-shutters.js';
 import { uses } from './shape-features.js';
 
 const FORMAT = 'shc-model/1';
@@ -130,7 +131,8 @@ export function createShapeReview(host) {
   let refit = false;                 // set when other floors are added or left out
   const tags = createTags();         // what is switched on and off, also for floors that are shown later; reference points start off
   const doors = createDoors();       // automatic doors: they open for someone who walks
-  const held = new Map();            // a member that has a door -> the extras of its nodes
+  const shutters = createShutters(); // up, down or away, by hand
+  const held = new Map();            // a member that has a door or a shutter -> the extras of its nodes
 
   // ---- materials: lit. Pushed back a little, so that lines and cut faces win where they coincide.
   const pictures = new Map();        // the same picture comes once per floor: keep one copy on the GPU
@@ -175,7 +177,7 @@ export function createShapeReview(host) {
   const shown = (part, x) => tags.shown(part.tags.unit(x)); // x: a node of the part or one of its members
   // Is a node (x: its extras) or a member there at all in this view, before the categories are asked?
   // Everything that shows, counts, finds, measures or cuts something asks here.
-  const ruled = (x) => doors.seen(x, at);
+  const ruled = (x) => shutters.seen(x) ?? doors.seen(x, at);
   function seen(x) {
     const nodes = held.get(x); if (!nodes) return ruled(x) ?? seenIn(x, at);
     const say = nodes.map(ruled); return say.every((v) => v === undefined) ? seenIn(x, at) : nodes.some((d, i) => say[i] ?? seenIn(d, at));
@@ -254,6 +256,7 @@ export function createShapeReview(host) {
       if (bounds().isEmpty() && scenes().length) { const n = scenes().findIndex((s) => s.levels.includes(info.level)); if (n >= 0) { sceneNow = n; apply(n); } } // nothing was visible when it was exported
     }
     if (refit) { if (posed) place(); else fit(); refit = false; }
+    if (shutters.told()) host.regrid(); // what was said by hand holds for the floors that are shown again
     refresh();
   }
 
@@ -261,7 +264,8 @@ export function createShapeReview(host) {
     const part = { info, root, label, tags: readTags(info) }; parts.push(part); cuts = [null, null, null]; extent = null;
     if (!info.standard) {
       if (uses('doors')) doors.add(part);
-      hold(root, info, (d) => doors.has(d));
+      if (uses('shutters')) shutters.add(part);
+      hold(root, info, (d) => doors.has(d) || shutters.has(d));
     }
     for (const m of info.members) { const u = part.tags.unit(m); if (u.reference) tags.startOff(u); }
     root.traverse((o) => {
@@ -281,7 +285,7 @@ export function createShapeReview(host) {
     clearTimeout(capTimer);
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
-    parts = []; selected = null; materials.clear(); extent = null; doors.clear(); held.clear();
+    parts = []; selected = null; materials.clear(); extent = null; doors.clear(); shutters.clear(); held.clear();
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
     document.body.classList.remove('sr-on');
@@ -552,7 +556,7 @@ export function createShapeReview(host) {
     const s = scenes()[n];
     if (!s || s.shows) {
       sync(); at = n + 1; extent = null;
-      doors.mode = 'auto';
+      doors.mode = 'auto'; shutters.forget();
       tags.showAll(); tags.anyValue(); view.section = [null, null, null]; view.flip = [false, false, false]; view.changes = false;
       if (selected && selected.part && !seen(selected.part.info.members[selected.index])) selected = null;
       host.regrid();
@@ -702,8 +706,13 @@ export function createShapeReview(host) {
   // but it is not drawn: say so, instead of lighting up something that is not there.
   function hiddenNote() {
     if (!selected || !selected.part) return [];
-    const units = [...new Set(selected.part.info.members.filter((m, i) => inSelection(selected.part, i)).map((m) => selected.part.tags.unit(m)))];
-    const some = selected.group === undefined ? '' : 'その部材は';
+    const inside = selected.part.info.members.filter((m, i) => inSelection(selected.part, i));
+    if (!inside.some(seen)) return [el('p', { className: 'sr-warn', 'data-away': '' }, '自動ドアかシャッターの切り替えで、いまはモデルに出ていません。')];
+    const units = [...new Set(inside.map((m) => selected.part.tags.unit(m)))];
+    return whyHidden(units, selected.group === undefined ? '' : 'その部材は');
+  }
+  // units that are not drawn: which category, tag or filter keeps them away, and a button to undo that
+  function whyHidden(units, some) {
     // what to switch on: the tags that were switched off, else the innermost one
     const off = [...new Map(units.filter((u) => !tags.passes(u)).flatMap((u) => { const no = u.chain.filter((t) => tags.said(t) === false); return no.length ? no : u.chain.slice(-1); }).map((t) => [t.key, t])).values()];
     const axes = off.length ? [] : tags.axes().filter((a) => units.some((u) => !tags.values(a).has(u.facets[a] ?? NONE)));
@@ -724,6 +733,23 @@ export function createShapeReview(host) {
         mode('シーンの姿', 'scene', '動かさず、シーンに保存された姿で出します')),
       el('div', { className: 'sr-num' }, `${doors.count}か所${doors.readers ? `（うちカードリーダー付き ${doors.readers}。認証が済んだものとして開きます）` : ''}。外から見る時・断面・VRでは、保存された姿のままです。`)] : []),
       ...(doors.still.length ? [el('p', { className: 'sr-warn', 'data-still': '' }, `動かせないので、止めたままの自動ドア：${doors.still.map(([why, n]) => `${n}か所（${why}）`).join('、')}`)] : [])];
+  }
+  // Shutters: up, down or away, without moving the eye.
+  const shuttersNow = () => { const order = host.floors().map((f) => f.label); return shutters.all().sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level) || String(a.id ?? '').localeCompare(String(b.id ?? ''), 'ja', { numeric: true })); };
+  function shutterRows() {
+    const list = shuttersNow(); if (!list.length && !shutters.bad) return [];
+    const now = shutters.now(); const down = shutters.canShut(); const without = down ? shutters.without() : 0;
+    const button = (label, state, more = {}) => el('button', { type: 'button', 'data-k': `shutter-${state}`, 'aria-pressed': String(now === state), ...more, on: { click: () => { shutters.set(state); extent = null; host.regrid(); refresh(); } } }, label);
+    const name = (s) => `${s.level}　${s.id ?? '番号なし（まとめて）'}`;
+    const kept = list.filter((s) => shutters.get(s.key)).flatMap((s) => [...s.frame, ...s.curtain].filter((d) => seen(d) && !shown(s.part, d)).map((d) => s.part.tags.unit(d))); // told to be there, but its category is off
+    return [el('h2', {}, 'シャッター'),
+      ...(list.length > 1 ? [el('div', { className: 'sr-row' }, el('span', { className: 'sr-num' }, '対象'), el('select', { 'aria-label': '切り替えるシャッター', 'data-k': 'shutter', on: { change: (e) => { shutters.target = e.target.value || null; if (walking) e.target.blur(); refresh(); } } },
+        el('option', { value: '', selected: !shutters.target }, `すべて（${list.length}）`), ...list.map((s) => el('option', { value: s.key, selected: s.key === shutters.target }, name(s)))))] : []),
+      ...(list.length ? [el('div', { className: 'sr-row', role: 'group', 'aria-label': 'シャッターの表示', style: 'margin-top:4px' }, button('開放', 'open'), button('閉鎖', 'closed', down ? {} : { disabled: true, title: '幕の形が、このファイルに入っていません' }), button('非表示', 'hidden'), button('シーンに戻す', null))] : []),
+      ...(without && now === 'closed' ? [el('div', { className: 'sr-num' }, `幕の形が入っていない ${without}か所は、閉じられません。`)] : []),
+      ...(!down && list.length ? [el('div', { className: 'sr-num' }, '幕の形が入っていないので、閉鎖は選べません。')] : []),
+      ...(shutters.bad ? [el('p', { className: 'sr-warn' }, `読めない指定のシャッター：${shutters.bad}か所（シーンのとおりに出しています）`)] : []),
+      ...(kept.length ? whyHidden([...new Set(kept)], 'シャッターは') : [])];
   }
   function details() {
     if (!selected) return [el('div', { className: 'sr-num' }, 'モデルを押すと、部材の情報が出ます。')];
@@ -800,7 +826,7 @@ export function createShapeReview(host) {
       el('div', { className: 'sr-row', role: 'group', 'aria-label': '見え方', style: 'margin-top:6px' }, ...[['遠近法', false], ['平行投影', true]].map(([t, flat]) => // walking is always in perspective
         el('button', { type: 'button', 'data-k': `p${Number(flat)}`, 'aria-pressed': String(flat === (orbit.flat && !walking)), disabled: walking, title: walking ? '「中を歩く」の間は遠近法です' : '', on: { click: () => { project(flat); refresh(); } } }, t))),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
-      ...doorRows(),
+      ...doorRows(), ...shutterRows(),
       ...floorRows(),
       ...(plain() ? plainFloors(info.standard) : []),
       el('h2', {}, `${word()}（${members.length}部材）`),
@@ -837,8 +863,8 @@ export function createShapeReview(host) {
   return {
     material, attach, detach, camera, orbiting, addPart,
     drawn,
-    // Something to stand on? The top of a leaf of an automatic door is not.
-    ground: (o) => drawn(o) && !(uses('doors') && isLeaf(o)),
+    // Something to stand on? The top of a leaf of an automatic door or of a curtain is not.
+    ground: (o) => drawn(o) && !(uses('doors') && isLeaf(o)) && !(uses('shutters') && isCurtain(o)),
     // Once per frame, before it is drawn. eye: of whoever walks, in the world.
     step(dt, eye) {
       if (!on) return;
@@ -850,7 +876,7 @@ export function createShapeReview(host) {
     get together() { return together; },
     single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; doors.mode = 'auto'; tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
+    anew() { fresh = true; doors.mode = 'auto'; shutters.forget(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize: place,
@@ -860,6 +886,7 @@ export function createShapeReview(host) {
         visible: parts.flatMap((p) => { const s = new Set(); for (const o of meshesOf(p)) if (o.visible) for (const r of o.userData.ranges) s.add(p.info.members[r[0]].id); return [...s]; }),
         selected: selected && (selected.space ? selected.space.id : selected.part.info.members[selected.index].id), overlays: extra.children.length }),
       members: () => parts.flatMap((p) => p.info.members),
+      shutters: () => shuttersNow().map((s) => ({ level: s.level, id: s.id, state: shutters.get(s.key), frame: s.frame.length, curtain: s.curtain.length })),
       doors: () => ({ mode: doors.mode, still: doors.still, doors: doors.state() }),
       scene: goScene, scenes, view: () => { cam.updateMatrixWorld(); return { scene: sceneNow, at, flat: orbit.flat, matrix: cam.matrixWorld.toArray(), projection: cam.projectionMatrix.toArray(), eye: cam.position.toArray() }; },
       // the cut faces, in mm: area by member, and the members that do not close
