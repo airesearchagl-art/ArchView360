@@ -102,7 +102,7 @@ test('automatic doors: only those of the floor one stands on, the same ID on two
 });
 
 test('automatic doors: what cannot be moved stands still as a whole and is named', async ({ page }) => {
-  const errors = await open(page, { places: { '1F': [3, 0, -3] }, change: (e, { door: d, leaf }) => (d.id === 'd01' && leaf === 'right' && e.autoEntrance ? { ...e, autoEntrance: { ...e.autoEntrance, slide: [1, 0.5, 0] } } : e.door && d.id === 'd02' ? { ...e, door: { ...e.door, v: 2 } } : e) });
+  const errors = await open(page, { places: { '1F': [3, 0, -3] }, change: (e, { door: d, leaf }) => (d?.id === 'd01' && leaf === 'right' && e.autoEntrance ? { ...e, autoEntrance: { ...e.autoEntrance, slide: [1, 0.5, 0] } } : e.door && d?.id === 'd02' ? { ...e, door: { ...e.door, v: 2 } } : e) });
   await expect(page.locator('#sr [data-still]')).toContainText('1か所（指定の形が違う）');
   await expect(page.locator('#sr [data-still]')).toContainText('1か所（読めない版の指定）');
   await button(page, '中を歩く').click();
