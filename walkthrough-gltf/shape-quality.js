@@ -204,7 +204,7 @@ export function createQuality(host) {
   function planesOf() {
     const found = new Map(); const a = new THREE.Vector3(); const b = new THREE.Vector3(); const c = new THREE.Vector3(); const n = new THREE.Vector3(); let count = 0;
     for (const o of meshes()) {
-      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || o.material.roughness > MIRROR.rough || !o.geometry.index) continue;
+      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || (o.material.roughness > MIRROR.rough && !o.material.roughnessMap) || !o.geometry.index) continue;
       const pos = o.geometry.attributes.position; const idx = o.geometry.index; o.updateWorldMatrix(true, false);
       if ((count += idx.count / 3) > MIRROR.triangles) return []; // figured or curved glass without end: no reflections, rather than a stop
       for (let i = 0; i + 2 < idx.count; i += 3) {
