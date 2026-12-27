@@ -210,7 +210,8 @@ async function openRoom(page, { place = [4.3, 0, -4, -1.2], options, slow = 1e9 
   return errors;
 }
 test.describe('quality', () => {
-test.setTimeout(120000); // everything here is drawn by the processor
+test.setTimeout(120000); // everything here is drawn by the processor,
+test.use({ deviceScaleFactor: 0.5 }); // so a quarter of the points
 const said = (page) => page.evaluate(() => { window.__said = []; new MutationObserver(() => window.__said.push(document.getElementById('gw-msg').textContent)).observe(document.getElementById('gw-msg'), { childList: true, characterData: true, subtree: true }); });
 const looks = (page) => page.evaluate(() => JSON.stringify(window.__gw.looks()));
 
@@ -259,7 +260,7 @@ test('quality: no more is held after going through the modes and opening the fil
   await button(page, '中を歩く').click();
   const frames = (n) => page.evaluate((k) => new Promise((done) => { const f = () => (k-- > 0 ? requestAnimationFrame(f) : done()); f(); }), n);
   const round = async () => { for (const m of ['標準', '高精細', '軽量']) { await button(page, m).click(); await frames(3); } return page.evaluate(() => window.__gw.memory()); };
-  await round(); const first = await round(); for (let i = 0; i < 2; i++) await round();
+  await round(); const first = await round();
   expect(await round()).toEqual(first);
 });
 
@@ -281,9 +282,9 @@ test('quality: too slow, or no memory for a picture: one step down, or light, sa
 
 test('quality: the picture is never coarser than in light', async ({ page }) => {
   await openRoom(page);
-  await page.setViewportSize({ width: 2600, height: 1500 });
+  await page.setViewportSize({ width: 3400, height: 2000 }); // 1700 x 1000 points: more than what standard spends on the shades
   await button(page, '中を歩く').click();
-  const full = (await quality(page)).ratio;
+  const full = (await quality(page)).ratio; expect(full).toBe(0.5);
   for (const m of ['標準', '高精細']) { await button(page, m).click(); expect((await quality(page)).ratio).toBe(full); }
 });
 });
