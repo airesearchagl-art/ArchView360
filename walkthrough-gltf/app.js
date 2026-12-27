@@ -127,7 +127,7 @@ let floorMeshes = [];      // opaque meshes: floors for raycasts and the floor i
 let floorIndex = null;     // grid of horizontal triangles (see buildFloorIndex)
 let modelKey = null;       // localStorage key for the saved start position
 let startPose = null;      // { x, y, z, yaw }: the eye's x/z, the floor's y, the view's yaw
-const state = { floorY: 0, floorStatus: null, simXr: false };
+const state = { floorY: 0, floorStatus: null, simXr: false, toXr: false }; // toXr: VR was asked for and has not begun yet
 
 function showMessage(text, isError = false, ms = 4000) {
   ui.msg.textContent = text;
@@ -411,6 +411,7 @@ const review = createShapeReview({
   floors: () => floors,
   message: (t) => showMessage(t),
   xrActive: () => xrActive(),
+  toXr: () => state.toXr,
   // labels: the floors to show together. The current one stays the base if it is among them.
   reload: (labels) => { const f = labels && !(current && labels.has(current.label)) ? floors.find((x) => labels.has(x.label)) : current || floors[0]; current = null; if (f) selectFloor(floors.indexOf(f)); },
   // What the panel offers for a plain glb.
@@ -1017,6 +1018,7 @@ function endXrView() {
 
 ui.vr.addEventListener('click', async () => {
   if (renderer.xr.isPresenting) { renderer.xr.getSession()?.end(); return; }
+  state.toXr = true; review.step(0, headWorld(_head)); // the canvas gets its own size back while it still can
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
     session.addEventListener('end', () => { endXrView(); ui.vr.textContent = 'VRで歩く'; });
@@ -1025,7 +1027,7 @@ ui.vr.addEventListener('click', async () => {
     ui.vr.textContent = 'VRを終える';
   } catch (err) {
     showMessage(`VRを始められませんでした: ${err.message || err}`, true);
-  }
+  } finally { state.toXr = false; }
 });
 
 function edge(key, pressed) {
@@ -1154,11 +1156,15 @@ renderer.setAnimationLoop(() => {
   panel.visible = xrActive() && floors.length >= 2;
   debug.floorStatus = state.floorStatus;
   review.step(dt, headWorld(_head));
-  renderer.render(scene, review.active ? review.camera() : camera);
+  const cam = review.active ? review.camera() : camera;
+  review.before(cam);
+  renderer.render(scene, cam);
+  review.after(cam);
   updateStats(dt);
 });
 
 debug.looks = () => { const m = new Set(); model?.traverse((o) => { if (o.isMesh) m.add(o.material); }); return [...m].map((x) => ({ picture: !!x.map, transparent: x.transparent, alphaTest: x.alphaTest, depthWrite: x.depthWrite })); };
+debug.memory = () => ({ ...renderer.info.memory, programs: renderer.info.programs.length });
 debug.pose = () => currentPose();
 debug.eyeHeight = () => lift.position.y + camera.position.y; // eye above the floor the rig stands on
 debug.eyeWorld = () => headWorld(new THREE.Vector3()).toArray();

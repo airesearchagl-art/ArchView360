@@ -24,6 +24,7 @@ import { drawScenes, fovFor, orbitOf, seenIn } from './shape-scenes.js';
 import { NONE, createTags, folderKey, markKey, readTags, tagRows } from './shape-tags.js';
 import { createDoors, isLeaf } from './shape-doors.js';
 import { createShutters, isCurtain } from './shape-shutters.js';
+import { MODES, createQuality } from './shape-quality.js';
 import { uses } from './shape-features.js';
 
 const FORMAT = 'shc-model/1';
@@ -111,7 +112,7 @@ export function createShapeReview(host) {
   const lights = new THREE.Group();
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sun.position.set(0.5, 1, 0.8);
-  lights.add(new THREE.HemisphereLight(0xffffff, 0x8a8f98, 2.0), sun);
+  const sky = new THREE.HemisphereLight(0xffffff, 0x8a8f98, 2.0); lights.add(sky, sun);
   const extra = new THREE.Group();   // highlight, changes, spaces: rebuilt when needed
   const caps = new THREE.Group();    // the cut faces of the section planes
   const planes = [new THREE.Plane(), new THREE.Plane(), new THREE.Plane()];
@@ -127,6 +128,7 @@ export function createShapeReview(host) {
   let picked = null;                 // labels of the floors ticked to be shown together, or null: one floor
   let together = null;               // those that are loaded that way
   let cuts = [null, null, null];     // per axis: { at, faces, open, lines } of the shown categories
+  const quality = uses('quality') ? createQuality({ scene, canvas, renderer, lights: { sky, sun }, message: host.message, changed: () => refresh() }) : null; // finer, for someone who walks
   let fresh = true;
   let refit = false;                 // set when other floors are added or left out
   const tags = createTags();         // what is switched on and off, also for floors that are shown later; reference points start off
@@ -136,17 +138,27 @@ export function createShapeReview(host) {
 
   // ---- materials: lit. Pushed back a little, so that lines and cut faces win where they coincide.
   const pictures = new Map();        // the same picture comes once per floor: keep one copy on the GPU
+  // The same one only when its name is made from what is in it (skp-html-converter: the start of its SHA-256)
+  // and it is used the same way. Any other name may stand for two pictures.
+  const pictureKey = (t) => (/^[0-9a-f]{16,64}$/i.test(t.name) ? [t.name, t.image?.width, t.image?.height, t.wrapS, t.wrapT, t.magFilter, t.minFilter, t.channel, t.colorSpace, t.flipY, t.rotation, ...t.offset, ...t.repeat, ...t.center].join() : null);
+  const spare = new Set();           // pictures of the floor being read that came before: closed when all of its materials are known
+  function closeSpare() {
+    const used = quality?.images() || new Set(); for (const m of materials.values()) if (m.map) used.add(m.map.image);
+    for (const i of spare) if (!used.has(i)) i?.close?.(); spare.clear();
+  }
   function material(src) {
     if (materials.has(src)) return materials.get(src);
     let map = src.map || null;
-    if (map && map.name) {
-      if (pictures.has(map.name)) { const same = pictures.get(map.name); if (same !== map) { map.dispose(); map.image?.close?.(); map = same; } } else pictures.set(map.name, map);
+    const key = map && pictureKey(map);
+    if (key) {
+      if (pictures.has(key)) { const same = pictures.get(key); if (same !== map) { map.dispose(); spare.add(map.image); map = same; } } else pictures.set(key, map);
     }
     const kind = map && src.transparent && src.opacity === 1 ? seeThrough(map) : src.transparent ? 'veil' : map && src.alphaTest > 0 ? 'cut' : 'none';
     const m = new THREE.MeshLambertMaterial({ color: src.color, map, side: THREE.DoubleSide, transparent: kind === 'veil' || kind === 'holes', opacity: src.opacity,
       depthWrite: kind !== 'veil', alphaTest: kind === 'holes' ? 0.02 : kind === 'cut' ? src.alphaTest : 0, clippingPlanes: active(),
       polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
     m.userData.see = kind === 'veil';
+    quality?.keep(src, m, kind === 'veil');
     src.dispose();
     materials.set(src, m);
     return m;
@@ -187,7 +199,7 @@ export function createShapeReview(host) {
   // Asked before anything is drawn or cut, so that a cut goes through the doors as the glb has them.
   const sliced = () => view.section.some((v) => v !== null);
   const inHand = () => on && walking && !sliced() && !host.xrActive();
-  const sync = () => doors.control(inHand());
+  const sync = () => { const h = inHand(); const a = doors.control(h); const xr = host.toXr() || host.xrActive(); const b = !!quality?.control(h && !xr, xr); return a || b; };
   function cutAt(axis) {
     const at = view.section[axis];
     if (at === null) return null;
@@ -261,7 +273,7 @@ export function createShapeReview(host) {
   }
 
   function addPart(info, root, label = info.level) {
-    const part = { info, root, label, tags: readTags(info) }; parts.push(part); cuts = [null, null, null]; extent = null;
+    const part = { info, root, label, tags: readTags(info) }; parts.push(part); quality?.parts(parts); closeSpare(); cuts = [null, null, null]; extent = null;
     if (!info.standard) {
       if (uses('doors')) doors.add(part);
       if (uses('shutters')) shutters.add(part);
@@ -282,7 +294,7 @@ export function createShapeReview(host) {
 
   // The host is about to free the model.
   function detach() {
-    clearTimeout(capTimer);
+    clearTimeout(capTimer); quality?.free();
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
     parts = []; selected = null; materials.clear(); extent = null; doors.clear(); shutters.clear(); held.clear();
@@ -396,6 +408,7 @@ export function createShapeReview(host) {
     if (selected && selected.group !== undefined) lay(groupMeshes(selected.part, overlay(PICK, 0.65)));
     else if (selected && selected.part && shown(selected.part, selected.part.info.members[selected.index])) lay(memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
     cuts = [null, null, null]; // the shown categories may have changed
+    quality?.touch();
     applySection();
   }
 
@@ -734,6 +747,14 @@ export function createShapeReview(host) {
       el('div', { className: 'sr-num' }, `${doors.count}か所${doors.readers ? `（うちカードリーダー付き ${doors.readers}。認証が済んだものとして開きます）` : ''}。外から見る時・断面・VRでは、保存された姿のままです。`)] : []),
       ...(doors.still.length ? [el('p', { className: 'sr-warn', 'data-still': '' }, `動かせないので、止めたままの自動ドア：${doors.still.map(([why, n]) => `${n}か所（${why}）`).join('、')}`)] : [])];
   }
+  // How fine the room is drawn for someone who walks.
+  function qualityRows() {
+    if (!quality) return [];
+    const what = { light: 'これまでと同じ描き方です。', standard: 'つやと、家具の下や壁ぎわの陰を足します。', high: '「標準」に加え、立ち止まるとガラスに部屋が映ります。' };
+    return [el('h2', {}, '画質（中を歩く時）'),
+      el('div', { className: 'sr-row', role: 'group', 'aria-label': '画質' }, ...MODES.map(([m, label]) => el('button', { type: 'button', 'data-k': `quality-${m}`, 'aria-pressed': String(quality.mode === m), title: what[m], on: { click: () => { quality.choose(m); refresh(); } } }, label))),
+      el('div', { className: 'sr-num' }, `${what[quality.mode]}${quality.mode !== 'light' && !inHand() ? '外から見る時・断面・VRでは「軽量」で描きます。' : ''}`)];
+  }
   // Shutters: up, down or away, without moving the eye.
   const shuttersNow = () => { const order = host.floors().map((f) => f.label); return shutters.all().sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level) || String(a.id ?? '').localeCompare(String(b.id ?? ''), 'ja', { numeric: true })); };
   function shutterRows() {
@@ -826,7 +847,7 @@ export function createShapeReview(host) {
       el('div', { className: 'sr-row', role: 'group', 'aria-label': '見え方', style: 'margin-top:6px' }, ...[['遠近法', false], ['平行投影', true]].map(([t, flat]) => // walking is always in perspective
         el('button', { type: 'button', 'data-k': `p${Number(flat)}`, 'aria-pressed': String(flat === (orbit.flat && !walking)), disabled: walking, title: walking ? '「中を歩く」の間は遠近法です' : '', on: { click: () => { project(flat); refresh(); } } }, t))),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
-      ...doorRows(), ...shutterRows(),
+      ...qualityRows(), ...doorRows(), ...shutterRows(),
       ...floorRows(),
       ...(plain() ? plainFloors(info.standard) : []),
       el('h2', {}, `${word()}（${members.length}部材）`),
@@ -868,9 +889,13 @@ export function createShapeReview(host) {
     // Once per frame, before it is drawn. eye: of whoever walks, in the world.
     step(dt, eye) {
       if (!on) return;
-      if (doors.due(inHand())) refresh(); // VR began or ended
-      if (doors.step(dt, eye)) for (const m of extra.children) { const o = m.userData.of; if (o && doors.has(o.userData)) { o.updateWorldMatrix(true, false); o.matrixWorld.decompose(m.position, m.quaternion, m.scale); } } // the marked member moves along
+      const h = inHand(); if (doors.due(h) || quality?.due(h && !host.toXr(), host.toXr() || host.xrActive())) refresh(); // VR began or ended, or the device is too slow
+      const moved = doors.step(dt, eye); if (moved) quality?.touch();
+      if (moved) for (const m of extra.children) { const o = m.userData.of; if (o && doors.has(o.userData)) { o.updateWorldMatrix(true, false); o.matrixWorld.decompose(m.position, m.quaternion, m.scale); } } // the marked member moves along
     },
+    // Right before and right after the picture is drawn.
+    before(cam) { if (on) quality?.before(cam); },
+    after(cam) { if (on) quality?.after(cam); },
     get active() { return on; },
     get walking() { return walking; },
     get together() { return together; },
@@ -879,7 +904,7 @@ export function createShapeReview(host) {
     anew() { fresh = true; doors.mode = 'auto'; shutters.forget(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
-    resize: place,
+    resize() { place(); quality?.resize(); },
     // for tests and the self check
     api: {
       state: () => ({ on, walking, levels: plain() ? shownFloors() : parts.map((p) => p.info.level), members: parts.flatMap((p) => p.info.members.map((m) => m.id)), hidden: [...new Set(parts.flatMap((p) => p.info.members.filter((m) => !shown(p, m)).map((m) => m.category)))], section: view.section.slice(),
@@ -887,6 +912,7 @@ export function createShapeReview(host) {
         selected: selected && (selected.space ? selected.space.id : selected.part.info.members[selected.index].id), overlays: extra.children.length }),
       members: () => parts.flatMap((p) => p.info.members),
       shutters: () => shuttersNow().map((s) => ({ level: s.level, id: s.id, state: shutters.get(s.key), frame: s.frame.length, curtain: s.curtain.length })),
+      quality: (m) => { if (m) { quality.choose(m); refresh(); } return quality && quality.state(); }, slow: quality?.slow,
       doors: () => ({ mode: doors.mode, still: doors.still, doors: doors.state() }),
       scene: goScene, scenes, view: () => { cam.updateMatrixWorld(); return { scene: sceneNow, at, flat: orbit.flat, matrix: cam.matrixWorld.toArray(), projection: cam.projectionMatrix.toArray(), eye: cam.position.toArray() }; },
       // the cut faces, in mm: area by member, and the members that do not close
