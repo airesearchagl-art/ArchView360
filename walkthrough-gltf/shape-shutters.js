@@ -42,17 +42,17 @@ export function createShutters() {
   return {
     add(part) {
       const nodes = []; part.root.traverse((o) => { if (o.isMesh || o.isLineSegments) nodes.push(o); });
-      const marked = nodes.some((o) => o.userData.shutter !== undefined); const curtains = []; const loose = [];
+      const marked = nodes.some((o) => o.userData.shutter !== undefined); const own = []; const loose = [];
       for (const o of nodes) {
         const d = o.userData; const r = read(d); if (r === null) continue;
         if (marked && r.id === null) { if (r.role === 'curtain') loose.push(o); continue; }
         if (r === 'bad') { bad.add(typeof d.shutter?.id === 'string' ? `${part.label}/${d.shutter.id}` : bad.size); continue; }
         const key = JSON.stringify([part.label, r.id]);
         if (!list.has(key)) list.set(key, { key, level: part.label, id: r.id, part, frame: [], curtain: [] });
-        list.get(key)[r.role].push(d); of.set(d, [key, r.role]); if (r.role === 'curtain') curtains.push([key, o]);
+        list.get(key)[r.role].push(d); of.set(d, [key, r.role]); own.push([key, r.role, o]);
       }
       if (!loose.length) return;
-      const places = curtains.map(([key, o]) => [key, room(o)]);
+      const places = own.filter(([key, role]) => role === 'curtain' || !list.get(key).curtain.length).map(([key, role, o]) => { const b = room(o); if (role === 'frame') b.min.y -= 6; return [key, b]; }); // no curtain: what hangs below its frame
       for (const o of loose) { const b = room(o); const keys = new Set(places.filter(([, p]) => together(b, p)).map(([key]) => key)); if (keys.size) copies.set(o.userData, [...keys]); }
     },
     clear() { list = new Map(); of = new Map(); copies = new Map(); bad = new Set(); },
