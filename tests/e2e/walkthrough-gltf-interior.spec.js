@@ -187,6 +187,20 @@ test('shutters: one alone; a scene takes it back; a category that is off wins an
   expect(await shutters(page)).toBe('SH-1 SH-2 SH-3');
 });
 
+test('shutters: a copy that is half down for one scene gives way to what is said by hand', async ({ page }) => {
+  await open(page, { shutters: [{ id: 's01', x: 2000, width: 2000, half: [2] }, { id: 's02', x: 5000, width: 2000 }] });
+  const there = () => page.evaluate(() => window.__gw.review.state().visible.filter((x) => /^S[CP]-/.test(x)).sort().join(' '));
+  expect(await there()).toBe('');
+  await scene(page, '扉を開いた姿');
+  expect(await there()).toBe('SP-1');
+  const list = page.locator('#sr [data-k="shutter"]');
+  expect(await list.locator('option').count()).toBe(3); // all, s01, s02: the copy is not a shutter of its own
+  await list.selectOption({ label: '1F　s02' }); await button(page, '閉鎖').click();
+  expect(await there()).toBe('SC-2 SP-1');
+  await list.selectOption({ label: '1F　s01' });
+  for (const [name, want] of [['閉鎖', 'SC-1 SC-2'], ['非表示', 'SC-2'], ['開放', 'SC-2'], ['シーンに戻す', 'SC-2 SP-1']]) { await button(page, name).click(); expect(await there()).toBe(want); }
+});
+
 test('shutters: another floor keeps its own; off with ?off=shutters', async ({ page }) => {
   await open(page, { levels: ['1F', '2F'] });
   await button(page, '閉鎖').click();
