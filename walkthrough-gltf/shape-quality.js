@@ -30,7 +30,7 @@ const ROOM = { env: 0.3, sky: 1.25, sun: 1.0 };           // the room light, and
 const GLASS = { rough: 0.06, env: 2 };                     // clear, and the glb says nothing better than "matt"
 const RELIEF = 0.0012;                // m between the dark and the bright of a picture
 const STILL = 250;                    // ms without moving before the glass reflects
-const MIRROR = { size: 1024, triangles: 4e4, planes: 12, far: 15, least: 0.01 }; // px; of clear faces, at most; how many planes are looked at; m; share of the view
+const MIRROR = { size: 1024, triangles: 4e4, planes: 12, far: 15, least: 0.01, rough: 0.4 }; // px; of clear faces, at most; how many planes are looked at; m; share of the view; frosted glass shows no picture
 const SLOW = { ms: 50, over: 3000, wait: 1500 };           // the middle frame of so many ms takes longer than this: one step down
 const SOLID = 10; const SEEN = 11;    // layers: what casts shades; what a glass shows (VR uses 1 and 2)
 
@@ -204,7 +204,7 @@ export function createQuality(host) {
   function planesOf() {
     const found = new Map(); const a = new THREE.Vector3(); const b = new THREE.Vector3(); const c = new THREE.Vector3(); const n = new THREE.Vector3(); let count = 0;
     for (const o of meshes()) {
-      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || !o.geometry.index) continue;
+      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || o.material.roughness > MIRROR.rough || !o.geometry.index) continue;
       const pos = o.geometry.attributes.position; const idx = o.geometry.index; o.updateWorldMatrix(true, false);
       if ((count += idx.count / 3) > MIRROR.triangles) return []; // figured or curved glass without end: no reflections, rather than a stop
       for (let i = 0; i + 2 < idx.count; i += 3) {

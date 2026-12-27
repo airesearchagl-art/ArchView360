@@ -269,6 +269,14 @@ test('quality: high: the glass reflects when one stands still, and stops on the 
   expect(errors).toEqual([]);
 });
 
+test('quality: high: frosted glass shows no picture of the room', async ({ page }) => {
+  await openRoom(page, { options: { glass: 0.9 } });
+  await button(page, '中を歩く').click();
+  await button(page, '高精細').click();
+  await page.evaluate(() => new Promise((done) => { const t = performance.now(); let n = 0; const f = () => (++n > 4 && performance.now() - t > 1000 ? done() : requestAnimationFrame(f)); f(); }));
+  expect(await quality(page)).toMatchObject({ now: 'high', glass: null });
+});
+
 test('quality: no more is held after going through the modes and opening the file again', async ({ page }) => {
   await openRoom(page);
   await button(page, '中を歩く').click();
