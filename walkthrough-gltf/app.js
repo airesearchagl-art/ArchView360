@@ -19,6 +19,12 @@
 // KTX2Loader, and EXT_meshopt_compression through the meshopt decoder. Draco
 // is not bundled.
 //
+// Shape review: a glb marked by skp-html-converter (scene.extras.shc) has no
+// baked light and opens in the shape review mode (shape-review.js). So does a
+// plain glb written by SketchUp itself (shape-standard.js reads it). Every other
+// glb is handled as baked, as before. The list 開き方 in the top bar overrides
+// this.
+//
 // This page does not touch the panorama viewer (index.html / script.js) or
 // project.json.
 
@@ -26,6 +32,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/three-addons/loaders/GLTFLoader.js';
 import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
+import { createShapeReview, seeThrough, shapeInfo } from './shape-review.js';
+import { NotReadable, floorOf, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -47,15 +55,17 @@ const CALIB_FRAMES = 10;   // VR: frames that set the eye height exactly (sessio
 const $ = (id) => document.getElementById(id);
 const canvas = $('gw-canvas');
 const ui = {
-  input: $('gw-input'), floors: $('gw-floors'), reset: $('gw-reset'), saveStart: $('gw-save-start'), vr: $('gw-vr'),
-  drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'),
+  input: $('gw-input'), mode: $('gw-mode'), floors: $('gw-floors'), reset: $('gw-reset'), saveStart: $('gw-save-start'), vr: $('gw-vr'),
+  drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'), home: $('gw-home'),
 };
+if (window.SHC_PACKAGE && ui.home) ui.home.hidden = true; // the offline package has no top page
 
 // Debug surface for tests (read-only snapshot values).
 const debug = {
   ready: false, loaded: false, loading: false, error: null, fileName: null, triangles: 0, meshes: 0,
   materials: 0, textures: 0, ktx2Textures: 0, unlitConverted: 0, start: null, xrSupported: null,
   usedExtensions: [], floors: [], currentFloor: null, floorStatus: null, floorIndex: null,
+  kind: null,
 };
 window.__gw = debug;
 
@@ -129,6 +139,7 @@ function showMessage(text, isError = false, ms = 4000) {
 
 function disposeModel() {
   if (!model) return;
+  review.detach();
   scene.remove(model);
   model.traverse((o) => {
     if (!o.isMesh) return;
@@ -148,6 +159,14 @@ function disposeModel() {
 
 // Lighting is baked, so show each material unlit. The baked image may sit in
 // baseColorTexture or emissiveTexture depending on how the bake was exported.
+// Only for a glb that SketchUp wrote itself: it may call glass with a half clear
+// picture "MASK", which cuts the picture into solid stripes and holes, or nothing.
+let bySketchUp = false;
+function clearLikeSketchUp(m) {
+  const kind = seeThrough(m.map);
+  if (kind === 'veil') { m.transparent = true; m.alphaTest = 0; m.depthWrite = false; }
+  else if (kind === 'holes' && !m.alphaTest) m.alphaTest = 0.5;
+}
 const unlitCache = new Map();
 debug.unlitCached = () => unlitCache.size;
 function toUnlit(src) {
@@ -165,6 +184,7 @@ function toUnlit(src) {
     transparent: src.transparent, opacity: src.opacity, alphaTest: src.alphaTest,
     side: src.side, depthWrite: src.depthWrite, vertexColors: src.vertexColors,
   });
+  if (bySketchUp && map && !map.isCompressedTexture && !src.transparent) clearLikeSketchUp(dst);
   if (src.alphaMap) dst.alphaMap = src.alphaMap;
   // Only the textures move over; free the PBR material itself.
   src.dispose();
@@ -173,16 +193,18 @@ function toUnlit(src) {
   return dst;
 }
 
-function prepareModel(root) {
-  unlitCache.clear();
+function prepareModel(root, shape = false, json = null) {
+  unlitCache.clear(); bySketchUp = !shape && isSketchUp(json);
   const mats = new Set(); const texs = new Set();
-  let tris = 0; let meshes = 0;
+  let tris = 0; let meshes = 0; let hidden = 0;
   root.traverse((o) => {
     if (!o.isMesh) return;
     meshes++;
+    if (!shape && !review.drawn(o)) { o.visible = false; hidden++; } // a marked glb with scenes, opened as baked: as it was exported
     const g = o.geometry;
     tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
-    o.material = Array.isArray(o.material) ? o.material.map(toUnlit) : toUnlit(o.material);
+    const convert = shape ? review.material : toUnlit;
+    o.material = Array.isArray(o.material) ? o.material.map(convert) : convert(o.material);
     let opaque = true;
     for (const m of [].concat(o.material)) {
       mats.add(m);
@@ -194,9 +216,13 @@ function prepareModel(root) {
   });
   let ktx = 0;
   for (const t of texs) if (t.isCompressedTexture) ktx++;
-  Object.assign(debug, { triangles: Math.round(tris), meshes, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
+  Object.assign(debug, { triangles: Math.round(tris), meshes, hidden, materials: mats.size, textures: texs.size, ktx2Textures: ktx });
+  indexFloors();
+}
+// Again when a scene of the shape review shows other things: nobody stands on what is not drawn.
+function indexFloors() {
   const t0 = performance.now();
-  floorIndex = buildFloorIndex(floorMeshes);
+  floorIndex = buildFloorIndex(floorMeshes.filter(review.drawn));
   debug.floorIndex = floorIndex && { triangles: floorIndex.count, cell: floorIndex.cell, ms: Math.round(performance.now() - t0) };
 }
 
@@ -310,13 +336,25 @@ function buildFloorIndex(meshes) {
 // roofs and open atria), group them by height, take the most common floor
 // level, then the point of that level closest to the level's centre. A start
 // position the user saved, or #start=x,y,z[,yawDeg] in the URL, takes precedence.
-function autoStart(root) {
+// height: only floor points of that storey (m), when several are shown together.
+// solids: the model is made of solids (shape review), so a point inside a column or a wall can be told
+// and is left out. Without a ceiling the top of the column would pass for one.
+function autoStart(root, height, solids = false) {
   const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
   if (!floorIndex) return { x: center.x, y: box.min.y, z: center.z, yaw: 0, auto: 'bbox' };
   const { minX, maxX, minZ, maxZ } = floorIndex.bounds;
   const step = Math.max(0.25, Math.max(maxX - minX, maxZ - minZ) / 64);
   const cands = [];
+  const within = (col, i) => { // more solids entered than left below this height, and the next surface is the top of one
+    const y = col[i][0]; let depth = 0;
+    for (let j = 0; j < col.length; j++) {
+      const h = col[j]; if (h[0] > y + 0.05) return depth > 0 && h[1];
+      let twice = false; for (let k = j - 1; k >= 0 && h[0] - col[k][0] < 1e-4; k--) if (col[k][1] === h[1]) twice = true; // on an edge
+      if (!twice) depth += h[1] ? -1 : 1;
+    }
+    return false;
+  };
   for (let x = minX + step / 2; x < maxX; x += step) {
     for (let z = minZ + step / 2; z < maxZ; z += step) {
       const col = floorIndex.column(x, z);
@@ -325,9 +363,16 @@ function autoStart(root) {
         if (!isUp) continue;
         let room = Infinity;
         for (let j = i + 1; j < col.length; j++) if (col[j][0] > y + 0.05) { room = col[j][0] - y; break; }
-        if (room >= SPEC.minHeadroom) cands.push({ x, y, z, indoor: room <= SPEC.maxHeadroom });
+        if (room >= SPEC.minHeadroom) cands.push({ x, y, z, indoor: room <= SPEC.maxHeadroom, within: solids && within(col, i) });
       }
     }
+  }
+  const free = cands.filter((c) => !c.within);
+  if (free.length) cands.splice(0, cands.length, ...free);
+  if (height !== undefined) {
+    const near = cands.filter((c) => Math.abs(c.y - height) < 0.35);
+    if (!near.length) return { x: center.x, y: height, z: center.z, yaw: 0, auto: 'level' };
+    cands.splice(0, cands.length, ...near);
   }
   const indoor = cands.filter((c) => c.indoor);
   const pool = indoor.length ? indoor : cands;
@@ -359,6 +404,89 @@ function startFromHash() {
   if (v.some((n) => !Number.isFinite(n) || Math.abs(n) > START_LIMIT)) return null;
   return { x: v[0], y: v[1], z: v[2], yaw: THREE.MathUtils.degToRad(v.length > 3 ? v[3] : 0), auto: 'url' };
 }
+
+// ---------------------------------------------------------------- shape review
+const review = createShapeReview({
+  scene, canvas, renderer, walkCamera: camera, sceneBar: $('gw-scenes'), busy: () => !!switching, regrid: () => indexFloors(),
+  floors: () => floors,
+  message: (t) => showMessage(t),
+  xrActive: () => xrActive(),
+  // labels: the floors to show together. The current one stays the base if it is among them.
+  reload: (labels) => { const f = labels && !(current && labels.has(current.label)) ? floors.find((x) => labels.has(x.label)) : current || floors[0]; current = null; if (f) selectFloor(floors.indexOf(f)); },
+  // What the panel offers for a plain glb.
+  standard: {
+    group(key) { grouping = key; for (const f of floors) f.std?.setGrouping(key); again(); },
+    // text: "1F=0, 2F=3500", '' for no division, null for the first guess. False when it cannot be read.
+    levels(text) {
+      const f = floors[0]; const list = text === null ? f.std.guess : parseLevels(text);
+      if (!f.from || !list) return false;
+      f.std.setLevels(list); divide(f.std, f.from); again(); return true;
+    },
+  },
+  selfCheck: window.SHC_PACKAGE && window.SHC_SELF_CHECK ? () => window.SHC_SELF_CHECK(debug, renderer) : null,
+});
+debug.review = review.api;
+
+// The height of a marked floor (m), as its file says.
+const heightOf = (info) => { const l = (info.levels || []).find((x) => x.id === info.level); return l && Number.isFinite(l.fl_mm) ? l.fl_mm / 1000 : undefined; };
+
+// The other floors, drawn together with the shown one (shape review only: a
+// baked floor is too large for that). A floor that fails to load is reported.
+async function addOtherFloors(shown, labels) {
+  for (const f of floors) {
+    if (f === shown || !labels.has(f.label)) continue;
+    const buf = await readFloor(f);
+    if (kindOf(buf) === 'standard') {
+      const { info, root } = await (await readPlain(f, buf)).build();
+      model.add(root); review.addPart(info, root, f.label);
+      continue;
+    }
+    const gltf = await parseGlb(buf);
+    const info = shapeInfo(gltf);
+    if (!info) throw new Error(`${f.label} は形状確認用の glb ではありません`);
+    model.add(gltf.scene); f.height = heightOf(info);
+    review.addPart(info, gltf.scene, f.label);
+  }
+}
+const readFloor = async (f) => f.buffer || (f.load ? f.load() : f.file.arrayBuffer());
+// How many triangles each floor will draw, told by the head of its file: the shape
+// review asks before it shows many of them together. Not used by the baked mode.
+async function weighFloors() {
+  for (const f of floors) {
+    if (f.triangles !== undefined || !f.file) continue;
+    try { f.triangles = placedTriangles(await peekFile(f.file)); } catch { /* a broken file: said when it is opened */ }
+  }
+}
+const parseGlb = (buf) => new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+
+// ---------------------------------------------------------------- plain glb (no baked light, no mark)
+// How a file is opened: 'shape' (marked), 'standard' (plain, also in the shape
+// review) or 'baked' (the walkthrough).
+function kindOf(buf) {
+  const json = peek(buf);
+  if (!json || ui.mode.value === 'baked') return 'baked';
+  if (isMarked(json)) return 'shape';
+  return ui.mode.value === 'shape' || isSketchUp(json) ? 'standard' : 'baked';
+}
+let grouping = null;       // the way of grouping chosen in the panel, for the other floors of these files
+async function readPlain(f, buf, whole = false) {
+  const std = await readStandard(buf, { name: f.name, parse: parseGlb });
+  if (grouping) std.setGrouping(grouping);
+  if (!whole) std.setLevels([]); // one file per floor: not divided any further
+  return std;
+}
+// A single plain glb holds the whole building. Its floors, told by height, take the
+// place of the file in the floor list: { std, from }, all with the one model in memory.
+function divide(std, from) {
+  const levels = std.levels;
+  floors = levels.length ? levels.map((l, i) => ({ label: l.label, order: i, name: from.name, size: from.size, triangles: l.triangles, height: l.z / 1000, std, from })) : [{ ...from, std, from }];
+  current = null;
+  // A light model starts with all its floors: where one floor ends is only a guess.
+  if (levels.length && std.triangles <= review.limits.triangles) review.preset(levels.map((l) => l.label)); else review.single();
+  debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
+  buildPanel();
+}
+function again() { const i = Math.max(0, floors.indexOf(current)); current = null; selectFloor(i); }
 
 // ---------------------------------------------------------------- pose helpers
 const _up = new THREE.Vector3(0, 1, 0);
@@ -427,7 +555,8 @@ function currentPose() {
 }
 
 // ---------------------------------------------------------------- floors (files)
-// One entry per opened file: { label, order, name, size, file | buffer }.
+// One entry per opened file: { label, order, name, size, file | buffer }, and for a glb that says
+// itself which floor it is: { id, z (its height, mm), set (the conversion it comes from) }.
 let floors = [];
 let current = null;        // the entry shown now
 let switching = null;      // the entry being loaded
@@ -441,30 +570,43 @@ function floorInfo(name) {
   return { label: `${m[1].toUpperCase()}${n}F`, order: m[1] ? -n : n };
 }
 
+// What a marked glb says goes before its file name: the name may be anything, and the scenes
+// know a floor by that ID. Any other file: from the name, as before.
+function describeFloor(name, json) {
+  const byName = floorInfo(name); const own = floorOf(json);
+  return { ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }) };
+}
+
 function sortFloors(list) {
   const seen = new Map();
   for (const f of list) seen.set(f.label, (seen.get(f.label) || 0) + 1);
   for (const f of list) {
-    if (seen.get(f.label) > 1) { f.label = f.name.replace(/\.glb$/i, ''); f.order = null; }
+    if (seen.get(f.label) > 1) { f.label = f.name.replace(/\.glb$/i, ''); f.order = null; f.named = false; delete f.id; delete f.set; }
   }
+  if (list.every((f) => f.id && f.z !== undefined)) return list.sort((p, q) => p.z - q.z); // also a mezzanine and a roof
   const numbered = list.filter((f) => f.order !== null).sort((p, q) => p.order - q.order);
   return numbered.concat(list.filter((f) => f.order === null));
 }
 
 // Opening one more file whose name has a floor adds or replaces that floor
 // (so floors can also be opened one at a time); anything else replaces the list.
+// So does a floor of the same conversion, whatever its name.
+const named = (f) => f.named ?? f.order !== null; // by its file name
+const joins = (e) => floors.length > 0 && ((named(e) && floors.every((f) => named(f) && !f.from)) || (!!e.set && floors.every((f) => f.set === e.set)));
 function setFloorFiles(entries) {
   if (!entries.length) return;
   let pick;
-  if (entries.length === 1 && entries[0].order !== null && floors.length && floors.every((f) => f.order !== null)) {
+  if (entries.length === 1 && joins(entries[0])) {
     const e = entries[0];
     floors = sortFloors(floors.filter((f) => f.label !== e.label).concat(e));
     if (current && current.label === e.label) current = null;
+    if (review.together) review.single(); // that floor alone: the others join it only when asked for
     pick = e;
   } else {
     floors = sortFloors(entries);
-    current = null;
-    pick = floors[0];
+    current = null; grouping = null;
+    review.single(); review.anew();
+    pick = floors.find((f) => f.first) || floors[0];
   }
   debug.floors = floors.map((f) => ({ label: f.label, name: f.name }));
   buildPanel();
@@ -472,6 +614,7 @@ function setFloorFiles(entries) {
   if (switching) queued = pick; else selectFloor(floors.indexOf(pick));
 }
 
+let reading = Promise.resolve(); // files picked one after the other are taken in that order
 function setFiles(fileList) {
   const files = [...(fileList || [])];
   const glbs = files.filter((f) => /\.glb$/i.test(f.name));
@@ -479,7 +622,35 @@ function setFiles(fileList) {
     if (files.length) showMessage('glb ファイル（1つのファイルにまとまった glTF）を選んでください。', true);
     return;
   }
-  setFloorFiles(glbs.map((f) => ({ ...floorInfo(f.name), name: f.name, size: f.size, file: f })));
+  debug.loading = true; debug.loaded = false; debug.error = null;
+  const describe = async (f) => ({ ...describeFloor(f.name, await peekFile(f).catch(() => null)), name: f.name, size: f.size, file: f }); // a broken file: said when it is opened
+  reading = reading.then(async () => setFloorFiles(await Promise.all(glbs.map(describe))))
+    .catch((err) => { debug.loading = false; debug.error = String(err && err.message || err); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
+}
+
+// Where to start on a floor: the URL, the saved place, or one found in the model.
+function standOn(f, useHash = false) {
+  modelKey = `gw-start:${f.name}:${f.size}${f.std && floors.length > 1 ? `:${f.label}` : ''}`;
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
+  const fromUrl = useHash ? startFromHash() : null;
+  startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model, review.together ? f.height : undefined, debug.kind !== 'baked'));
+  debug.start = { ...startPose };
+  applyPose(startPose);
+}
+
+// A floor chosen on the VR panel. When it is already shown with the others, the
+// wearer only moves there: the building stays whole and nothing is loaded again.
+function visitFloor(f) {
+  if (switching || !model) return;
+  if (!review.together) { selectFloor(floors.indexOf(f)); return; }
+  if (review.together.has(f.label) && f.height !== undefined) {
+    current = f; debug.currentFloor = f.label;
+    standOn(f); refreshFloorUI();
+    return;
+  }
+  review.single(); current = null; // that floor alone
+  selectFloor(floors.indexOf(f));
 }
 
 async function selectFloor(i) {
@@ -488,8 +659,8 @@ async function selectFloor(i) {
   if (f === current && model) { if (startPose) applyPose(startPose); return; }
   switching = f; debug.loading = true; refreshFloorUI();
   try {
-    const buf = f.buffer || await f.file.arrayBuffer();
-    current = (await loadArrayBuffer(buf, f.name, f.size, floors.length === 1)) ? f : null;
+    const buf = f.std ? null : await readFloor(f);
+    current = (await loadArrayBuffer(buf, f.name, f.size, floors.length === 1)) ? switching : null;
   } catch (err) {
     debug.error = String(err && err.message || err);
     showMessage(`読み込めませんでした: ${debug.error}`, true, 0);
@@ -505,22 +676,27 @@ async function selectFloor(i) {
 
 function refreshFloorUI() {
   ui.floors.hidden = floors.length < 2;
+  ui.mode.disabled = !!switching;
   ui.floors.replaceChildren(...floors.map((f, i) => {
     const b = document.createElement('button');
     b.type = 'button'; b.textContent = f.label; b.title = f.name;
     b.setAttribute('aria-pressed', String(f === current));
     if (f === current) b.classList.add('gw-primary');
     b.disabled = !!switching;
-    b.addEventListener('click', () => selectFloor(i));
+    b.addEventListener('click', () => {
+      if (review.together) { review.single(); current = null; }
+      selectFloor(i);
+    });
     return b;
   }));
   paintPanel();
 }
 
 // ---------------------------------------------------------------- loading
+// buf is null for a plain glb that is already read (switching.std).
 async function loadArrayBuffer(buf, name, size, useHash) {
   ui.drop.classList.add('gw-hidden');
-  const what = floors.length > 1 && switching ? `${switching.label}（${name}）` : name;
+  let what = floors.length > 1 && switching ? `${switching.label}（${name}）` : name;
   showMessage(`読み込み中: ${what}`, false, 0);
   debug.loaded = false; debug.error = null; debug.unlitConverted = 0;
   blockedUris.length = 0; debug.blockedUris = 0;
@@ -528,28 +704,41 @@ async function loadArrayBuffer(buf, name, size, useHash) {
   disposeModel();
   const blockedNote = () => (blockedUris.length ? `（glb の中の外部参照 ${blockedUris.length} 件は読み込んでいません）` : '');
   try {
-    const gltf = await new Promise((resolve, reject) => gltfLoader.parse(buf, '', resolve, reject));
+    let kind = buf ? kindOf(buf) : 'standard'; let std = switching.std; let note = '';
+    if (kind === 'standard' && !std) {
+      const whole = floors.length === 1 && switching.order === null;
+      try { std = await readPlain(switching, buf, whole); } catch (e) {
+        if (!(e instanceof NotReadable)) throw e;
+        kind = 'baked'; note = `（形状確認では開けません：${e.message}）`; // compressed and the like: as before
+      }
+      if (std && whole) { divide(std, switching); [switching] = floors; refreshFloorUI(); if (floors.length > 1) what = `${name}（${floors.length}つの階に分けました）`; }
+    }
+    // A plain glb: the floors wanted are built in one go, from the model in memory.
+    const plain = kind === 'standard' ? await std.build(switching.std && std.levels.length ? review.together || new Set([switching.label]) : null) : null;
+    const gltf = plain ? { scene: plain.root } : await parseGlb(buf);
+    const shape = plain ? plain.info : kind === 'baked' ? null : shapeInfo(gltf);
+    if (plain) plain.info.standard.divisible = !!switching.from;
+    debug.kind = shape ? kind : 'baked';
     debug.blockedUris = blockedUris.length;
-    model = gltf.scene;
+    model = shape ? new THREE.Group().add(gltf.scene) : gltf.scene; // a group: other floors may join it
     scene.add(model);
+    if (shape && switching && !switching.std && review.together) await addOtherFloors(switching, review.together);
     model.updateMatrixWorld(true);
-    prepareModel(model);
-    debug.usedExtensions = (gltf.parser?.json?.extensionsUsed || []).slice();
+    prepareModel(model, !!shape, gltf.parser?.json);
+    debug.usedExtensions = (plain ? std.usedExtensions : gltf.parser?.json?.extensionsUsed || []).slice();
     debug.fileName = name;
-    modelKey = `gw-start:${name}:${size}`;
-    let saved = null;
-    try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
-    const fromUrl = useHash ? startFromHash() : null;
-    startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model));
-    debug.start = { ...startPose };
-    applyPose(startPose);
+    if (shape && !plain) switching.height = heightOf(shape);
+    standOn(switching, useHash);
+    if (shape && floors.length > 1) await weighFloors();
+    if (shape) review.attach(shape, gltf.scene, switching?.label); else review.leave();
     ui.reset.disabled = false; ui.saveStart.disabled = false;
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
+    else if (note) showMessage(`読み込みました: ${what}${note}`, true, 8000);
     else showMessage(`読み込みました: ${what}`);
     return true;
   } catch (err) {
-    disposeModel();
+    disposeModel(); review.leave();
     debug.blockedUris = blockedUris.length;
     debug.error = String(err && err.message || err);
     ui.drop.classList.remove('gw-hidden');
@@ -559,6 +748,10 @@ async function loadArrayBuffer(buf, name, size, useHash) {
   }
 }
 
+ui.mode.addEventListener('change', () => { // open the same files again, the other way
+  const files = [...new Set(floors.map((f) => f.from || f))].map(({ std, from, ...f }) => f);
+  floors = []; setFloorFiles(files);
+});
 ui.input.addEventListener('change', () => { setFiles(ui.input.files); ui.input.value = ''; });
 window.addEventListener('dragover', (e) => { e.preventDefault(); ui.drop.classList.add('gw-over'); });
 window.addEventListener('dragleave', () => ui.drop.classList.remove('gw-over'));
@@ -585,7 +778,7 @@ window.addEventListener('drop', (e) => {
     return r.arrayBuffer().then((b) => {
       let name = url.pathname.split('/').pop();
       try { name = decodeURIComponent(name); } catch { /* keep it encoded */ }
-      setFloorFiles([{ ...floorInfo(name), name, size: b.byteLength, buffer: b }]);
+      setFloorFiles([{ ...describeFloor(name, peek(b)), name, size: b.byteLength, buffer: b }]);
     });
   }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 })();
@@ -602,13 +795,16 @@ ui.saveStart.addEventListener('click', () => {
 // ---------------------------------------------------------------- desktop input
 const keys = new Set();
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight']);
-window.addEventListener('keydown', (e) => { if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); } });
+window.addEventListener('keydown', (e) => {
+  if (review.active && (review.orbiting() || e.target.closest?.('input'))) return; // typing an ID, or looking from outside
+  if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); }
+});
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 window.addEventListener('blur', () => keys.clear());
 
 let drag = null;
 canvas.addEventListener('pointerdown', (e) => {
-  if (renderer.xr.isPresenting) return;
+  if (renderer.xr.isPresenting || review.orbiting()) return;
   drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
   canvas.setPointerCapture(e.pointerId); canvas.style.cursor = 'grabbing';
 });
@@ -633,10 +829,10 @@ function worldNormal(hit) {
 }
 
 canvas.addEventListener('dblclick', (e) => {
-  if (!model) return;
+  if (!model || review.orbiting()) return;
   const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
-  const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+  const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
   const n = hit && worldNormal(hit);
   if (hit && n && n.y > SPEC.floorNormalY) {
     rig.position.set(hit.point.x, hit.point.y, hit.point.z);
@@ -649,6 +845,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  review.resize();
 });
 
 const _fwd = new THREE.Vector3();
@@ -878,7 +1075,7 @@ function xrStep(dt, inp) {
 
   if (edge('right-trigger', !!(r && r.trigger))) {
     if (xrs.hover) {
-      selectFloor(floors.indexOf(xrs.hover.floor));
+      visitFloor(xrs.hover.floor);
     } else if (xrs.aimPoint) {
       // Land so that the eye (not the rig origin) ends up over the aimed point.
       headWorld(_head);
@@ -918,7 +1115,7 @@ function xrStep(dt, inp) {
   if (r && r.ray && model && !xrs.hover && xrs.aimClock > 0.1) {
     xrs.aimClock = 0;
     raycaster.set(r.ray.origin, r.ray.dir); raycaster.far = 30;
-    const hit = raycaster.intersectObjects(floorMeshes, false)[0];
+    const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
     const n = hit && worldNormal(hit);
     xrs.aimPoint = hit && n && n.y > SPEC.floorNormalY ? hit.point.clone() : null;
   } else if (!r || xrs.hover || !model) {
@@ -956,10 +1153,11 @@ renderer.setAnimationLoop(() => {
   easeHeight(dt);
   panel.visible = xrActive() && floors.length >= 2;
   debug.floorStatus = state.floorStatus;
-  renderer.render(scene, camera);
+  renderer.render(scene, review.active ? review.camera() : camera);
   updateStats(dt);
 });
 
+debug.looks = () => { const m = new Set(); model?.traverse((o) => { if (o.isMesh) m.add(o.material); }); return [...m].map((x) => ({ picture: !!x.map, transparent: x.transparent, alphaTest: x.alphaTest, depthWrite: x.depthWrite })); };
 debug.pose = () => currentPose();
 debug.eyeHeight = () => lift.position.y + camera.position.y; // eye above the floor the rig stands on
 debug.eyeWorld = () => headWorld(new THREE.Vector3()).toArray();
@@ -989,4 +1187,9 @@ debug.sim = {
     return new THREE.Vector3().setFromMatrixPosition(b.mesh.matrixWorld).toArray();
   },
 };
+// Offline package: the floors come from the package itself (see skp-html-converter).
+if (window.SHC_PACKAGE) {
+  ui.mode.hidden = true;
+  setFloorFiles(window.SHC_PACKAGE.files.map((f, i) => ({ label: f.level, order: i, name: f.level, size: f.bytes, triangles: f.triangles, first: f.first, load: f.load })));
+}
 debug.ready = true;
