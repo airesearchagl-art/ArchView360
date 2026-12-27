@@ -27,7 +27,7 @@ export const DOORS = {
   '2F': [{ id: 'd01', at: [3000, 4000, FLOOR], leaves: [['left', 2100, 3980, 900, 40, [-850, 0, 0]], ['right', 3000, 3980, 900, 40, [850, 0, 0]]] }], // the same ID on another floor
 };
 
-// The shutters, mm: the frame above the opening, the curtain below it. down: the views that show the curtain.
+// The shutters, mm: the frame above the opening, the curtain below it. half: the views that show a copy that is half down. down: the views that show the curtain.
 export const SHUTTERS = {
   '1F': [{ id: 's01', x: 2000, width: 2000 }, { id: 's02', x: 5000, width: 2000 }, { id: 's03', x: 8000, width: 1200, curtain: false }],
   '2F': [{ id: 's01', x: 2000, width: 2000 }],
@@ -66,6 +66,7 @@ export function interiorGlb(level, { doors = DOORS[level], shutters = SHUTTERS[l
     const say = (role) => change(keys ? { shutter: { v: 1, id: s.id, role } } : {}, { shutter: s, role });
     put(`SH-${n + 1}`, 'シャッター', [[s.x - 100, 7850, z + 2400, s.width + 200, 150, 300]], 0, say('frame'));
     if (s.curtain !== false) put(`SC-${n + 1}`, 'シャッター幕', [[s.x, 7900, z, s.width, 30, 2400]], 1, { ...say('curtain'), scenes: DOWN }, { scenes: DOWN });
+    if (s.half) put(`SP-${n + 1}`, 'シャッター幕', [[s.x, 7900, z + 1200, s.width, 30, 1200]], 1, { scenes: s.half }, { scenes: s.half }); // half down, as a copy that says nothing of itself
   });
   const shc = { format: 'shc-model/1', level, version: 'test', source_sha256: '記載なし', previous_version: null, levels: LEVELS, unit: 'mm', references: {}, members, removed: [], spaces: [], scenes };
   const buf = file(shc, [[0.62, 0.62, 0.6], [0.45, 0.3, 0.18], [0.55, 0.75, 0.8]]);
