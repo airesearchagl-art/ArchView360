@@ -298,7 +298,7 @@ export function createQuality(host) {
     times.push(d); if (times.reduce((s, x) => s + x, 0) < SLOW.over || times.length < 8) return;
     const mid = times.sort((a, b) => a - b)[times.length >> 1]; times = [];
     if (mid <= SLOW.ms) return;
-    if (now === 'standard' && !coarse && size.x * size.y > COARSE * 1.1) { coarse = true; since = t; try { fit(); host.message('この端末では重いので、描く細かさを下げました。'); } catch (e) { fail(String(e.message || e)); } return; }
+    if (now === 'standard' && !coarse && size.x * size.y > COARSE * 1.1) { coarse = true; patient.add('standard?'); since = t; try { fit(); host.message('この端末では重いので、描く細かさを下げました。'); } catch (e) { fail(String(e.message || e)); } return; }
     const slow = now; mode = slow === 'high' ? 'standard' : 'light'; patient.add(`${slow}?`);
     host.message(`この端末では重いので、画質を「${nameOf(slow)}」から「${nameOf(mode)}」に下げました。右のパネルで選び直せます。`); host.changed();
   }

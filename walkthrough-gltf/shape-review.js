@@ -294,7 +294,7 @@ export function createShapeReview(host) {
 
   // The host is about to free the model.
   function detach() {
-    clearTimeout(capTimer); quality?.free();
+    clearTimeout(capTimer); closeSpare(); quality?.free();
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
     parts = []; selected = null; materials.clear(); extent = null; doors.clear(); shutters.clear(); held.clear();
