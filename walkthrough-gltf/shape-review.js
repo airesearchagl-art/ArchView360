@@ -22,6 +22,8 @@ import * as THREE from 'three';
 import { cut, inFace, outlines } from './section-cap.js';
 import { drawScenes, fovFor, orbitOf, seenIn } from './shape-scenes.js';
 import { NONE, createTags, folderKey, markKey, readTags, tagRows } from './shape-tags.js';
+import { createDoors, isLeaf } from './shape-doors.js';
+import { uses } from './shape-features.js';
 
 const FORMAT = 'shc-model/1';
 const CHANGE = { 追加: 0x16a34a, 寸法: 0xea580c, 移動: 0x2563eb, 属性: 0x9333ea, 材質: 0x9333ea, 削除: 0xdc2626 };
@@ -127,6 +129,8 @@ export function createShapeReview(host) {
   let fresh = true;
   let refit = false;                 // set when other floors are added or left out
   const tags = createTags();         // what is switched on and off, also for floors that are shown later; reference points start off
+  const doors = createDoors();       // automatic doors: they open for someone who walks
+  const held = new Map();            // a member that has a door -> the extras of its nodes
 
   // ---- materials: lit. Pushed back a little, so that lines and cut faces win where they coincide.
   const pictures = new Map();        // the same picture comes once per floor: keep one copy on the GPU
@@ -149,6 +153,7 @@ export function createShapeReview(host) {
   const active = (list = clips, but = -1) => list.filter((_, i) => i !== but && view.section[i] !== null);
   let capCost = 0; let capTimer = null; // ms the last cut took; a slow one waits until the slider rests
   function applySection(sliding = false) {
+    if (sync()) { rebuild(); return; }
     const N = [[-1, 0, 0], [0, 0, 1], [0, -1, 0]]; // keep the smaller side of X, Y, Z (model axes)
     planes.forEach((p, i) => {
       if (view.section[i] === null) return;
@@ -168,7 +173,19 @@ export function createShapeReview(host) {
 
   // ---- cut faces: flat polygons that close every cut solid
   const shown = (part, x) => tags.shown(part.tags.unit(x)); // x: a node of the part or one of its members
-  const drawn = (o) => seenIn(o.userData, at);
+  // Is a node (x: its extras) or a member there at all in this view, before the categories are asked?
+  // Everything that shows, counts, finds, measures or cuts something asks here.
+  const ruled = (x) => doors.seen(x, at);
+  function seen(x) {
+    const nodes = held.get(x); if (!nodes) return ruled(x) ?? seenIn(x, at);
+    const say = nodes.map(ruled); return say.every((v) => v === undefined) ? seenIn(x, at) : nodes.some((d, i) => say[i] ?? seenIn(d, at));
+  }
+  const drawn = (o) => seen(o.userData);
+  // Doors are ours only while someone walks on the screen: not in a cut, not from outside, not in VR.
+  // Asked before anything is drawn or cut, so that a cut goes through the doors as the glb has them.
+  const sliced = () => view.section.some((v) => v !== null);
+  const inHand = () => on && walking && !sliced() && !host.xrActive();
+  const sync = () => doors.control(inHand());
   function cutAt(axis) {
     const at = view.section[axis];
     if (at === null) return null;
@@ -242,10 +259,21 @@ export function createShapeReview(host) {
 
   function addPart(info, root, label = info.level) {
     const part = { info, root, label, tags: readTags(info) }; parts.push(part); cuts = [null, null, null]; extent = null;
+    if (!info.standard) {
+      if (uses('doors')) doors.add(part);
+      hold(root, info, (d) => doors.has(d));
+    }
     for (const m of info.members) { const u = part.tags.unit(m); if (u.reference) tags.startOff(u); }
     root.traverse((o) => {
       if (o.isLineSegments) { o.material.dispose(); o.material = new THREE.LineBasicMaterial({ color: 0x20242b, transparent: true, opacity: 0.55 }); }
     });
+  }
+
+  // The members of which a node is ours to switch, with all of their nodes: a part that does not move counts too.
+  function hold(root, info, ours) {
+    const nodes = []; root.traverse((o) => { if (o.isMesh && o.userData.ranges) nodes.push(o.userData); });
+    for (const d of nodes) if (ours(d)) for (const [i] of d.ranges) if (info.members[i]) held.set(info.members[i], []);
+    if (held.size) for (const d of nodes) for (const m of new Set(d.ranges.map(([i]) => info.members[i]))) held.get(m)?.push(d);
   }
 
   // The host is about to free the model.
@@ -253,7 +281,7 @@ export function createShapeReview(host) {
     clearTimeout(capTimer);
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
-    parts = []; selected = null; materials.clear(); extent = null;
+    parts = []; selected = null; materials.clear(); extent = null; doors.clear(); held.clear();
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
     document.body.classList.remove('sr-on');
@@ -290,6 +318,7 @@ export function createShapeReview(host) {
         m.frustumCulled = false; // its bounds would be those of the whole mesh
         o.updateWorldMatrix(true, false);
         m.applyMatrix4(o.matrixWorld);
+        m.userData.of = o;
         g.add(m);
       }
     }
@@ -306,7 +335,7 @@ export function createShapeReview(host) {
       for (const [, start, count] of list) { idx.set(src.subarray(start, start + count), n); n += count; }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', o.geometry.attributes.position); geo.setAttribute('normal', o.geometry.attributes.normal); geo.setIndex(new THREE.BufferAttribute(idx, 1));
-      const m = new THREE.Mesh(geo, mat); m.userData.borrowed = true; m.frustumCulled = false; o.updateWorldMatrix(true, false); m.applyMatrix4(o.matrixWorld); out.push(m);
+      const m = new THREE.Mesh(geo, mat); m.userData.borrowed = true; m.userData.of = o; m.frustumCulled = false; o.updateWorldMatrix(true, false); m.applyMatrix4(o.matrixWorld); out.push(m);
     }
     return out;
   }
@@ -339,6 +368,7 @@ export function createShapeReview(host) {
 
   const lay = (list) => { for (const o of list) extra.add(o); }; // often none: what is hidden has no meshes
   function rebuild() {
+    if (sync()) extent = null;
     clear(extra);
     for (const p of parts) {
       p.root.traverse((o) => {
@@ -347,7 +377,7 @@ export function createShapeReview(host) {
       });
       if (view.changes) {
         p.info.members.forEach((m, i) => {
-          if (m.change && shown(p, m) && seenIn(m, at)) lay(memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
+          if (m.change && shown(p, m) && seen(m)) lay(memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
         });
         for (const r of p.info.removed) {
           const [a, b] = r.bbox_mm.map((q) => toWorld(q));
@@ -424,7 +454,7 @@ export function createShapeReview(host) {
     if (!t) return null;
     for (const exact of [true, false]) {
       for (const part of parts) {
-        const index = part.info.members.findIndex((m) => seenIn(m, at) && (exact ? m.id.toLowerCase() === t : m.id.toLowerCase().includes(t)));
+        const index = part.info.members.findIndex((m) => seen(m) && (exact ? m.id.toLowerCase() === t : m.id.toLowerCase().includes(t)));
         if (index >= 0) return { part, index };
       }
     }
@@ -454,7 +484,7 @@ export function createShapeReview(host) {
   function bounds() {
     const b = new THREE.Box3();
     const v = new THREE.Vector3();
-    for (const p of parts) for (const m of p.info.members) if (!m.reference && seenIn(m, at)) for (const q of m.bbox_mm) b.expandByPoint(toWorld(q, v));
+    for (const p of parts) for (const m of p.info.members) if (!m.reference && seen(m)) for (const q of m.bbox_mm) b.expandByPoint(toWorld(q, v));
     return b;
   }
   function fit(dir) {
@@ -521,9 +551,10 @@ export function createShapeReview(host) {
   function apply(n) {
     const s = scenes()[n];
     if (!s || s.shows) {
-      at = n + 1; extent = null;
+      sync(); at = n + 1; extent = null;
+      doors.mode = 'auto';
       tags.showAll(); tags.anyValue(); view.section = [null, null, null]; view.flip = [false, false, false]; view.changes = false;
-      if (selected && selected.part && !seenIn(selected.part.info.members[selected.index], at)) selected = null;
+      if (selected && selected.part && !seen(selected.part.info.members[selected.index])) selected = null;
       host.regrid();
     }
     if (!s) { orbit.flat = false; fit([1, 0.75, 1]); } // as it opened
@@ -583,7 +614,7 @@ export function createShapeReview(host) {
   // The categories; with the SketchUp tags of the converter, a tree of their folders.
   const tagged = () => parts.some((p) => p.tags.tagged);
   const word = () => (tagged() ? 'タグ' : '部位');
-  const inView = () => parts.flatMap((p) => p.info.members.filter((m) => seenIn(m, at)).map((m) => p.tags.unit(m)));
+  const inView = () => parts.flatMap((p) => p.info.members.filter(seen).map((m) => p.tags.unit(m)));
   const path = (names) => names.join(' › ');
   const count = (r) => el('span', { className: 'sr-num', style: 'flex:none', title: r.all > r.own ? `このタグの部材 ${r.own}、中に入れた別のタグの部材 ${r.all - r.own}` : '' }, r.all > r.own ? `${r.own}（中 ${r.all - r.own}）` : String(r.own));
   // One alone, without unticking the others one by one. Pressed again: everything, as it opened, so
@@ -684,6 +715,16 @@ export function createShapeReview(host) {
     if (!axes.length) return [];
     return [el('p', { className: 'sr-warn', 'data-axis': axes.join(' ') }, `絞り込み（${axes.join('・')}）に合わないので、${some}モデルに出ていません。`), button('絞り込みを外す', () => { for (const a of axes) tags.anyValue(a); })];
   }
+  // Automatic doors: how they behave for someone who walks.
+  function doorRows() {
+    if (!doors.count && !doors.still.length) return [];
+    const mode = (label, m, title) => el('button', { type: 'button', 'data-k': `door-${m}`, 'aria-pressed': String(doors.mode === m), title, on: { click: () => { doors.mode = m; refresh(); } } }, label);
+    return [el('h2', {}, '自動ドア（中を歩く時）'),
+      ...(doors.count ? [el('div', { className: 'sr-row', role: 'group', 'aria-label': '自動ドアの動き' }, mode('自動', 'auto', '近づくと開き、離れると閉まります'), mode('開けたまま', 'open', '歩いている間、すべて開けておきます'), mode('閉めたまま', 'closed', '歩いている間、すべて閉めておきます'),
+        mode('シーンの姿', 'scene', '動かさず、シーンに保存された姿で出します')),
+      el('div', { className: 'sr-num' }, `${doors.count}か所${doors.readers ? `（うちカードリーダー付き ${doors.readers}。認証が済んだものとして開きます）` : ''}。外から見る時・断面・VRでは、保存された姿のままです。`)] : []),
+      ...(doors.still.length ? [el('p', { className: 'sr-warn', 'data-still': '' }, `動かせないので、止めたままの自動ドア：${doors.still.map(([why, n]) => `${n}か所（${why}）`).join('、')}`)] : [])];
+  }
   function details() {
     if (!selected) return [el('div', { className: 'sr-num' }, 'モデルを押すと、部材の情報が出ます。')];
     const row = (k, v) => [el('dt', {}, k), el('dd', {}, String(v))];
@@ -744,7 +785,7 @@ export function createShapeReview(host) {
     document.body.classList.add('sr-on');
     const info = parts[0].info; const closed = closedFloors();
     drawScenes(host.sceneBar, scenes(), sceneNow, goScene);
-    const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference && seenIn(m, at)));
+    const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference && seen(m)));
     const b = bounds();
     const range = [[b.min.x, b.max.x], [-b.max.z, -b.min.z], [b.min.y, b.max.y]].map((r) => r.map((v) => Math.round(v * 1000)));
     const changed = info.previous_version ? parts.flatMap((p) => [...p.info.members.filter((m) => m.change).map((m) => m.change[0]), ...p.info.removed.map(() => '削除')]) : [];
@@ -759,6 +800,7 @@ export function createShapeReview(host) {
       el('div', { className: 'sr-row', role: 'group', 'aria-label': '見え方', style: 'margin-top:6px' }, ...[['遠近法', false], ['平行投影', true]].map(([t, flat]) => // walking is always in perspective
         el('button', { type: 'button', 'data-k': `p${Number(flat)}`, 'aria-pressed': String(flat === (orbit.flat && !walking)), disabled: walking, title: walking ? '「中を歩く」の間は遠近法です' : '', on: { click: () => { project(flat); refresh(); } } }, t))),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
+      ...doorRows(),
       ...floorRows(),
       ...(plain() ? plainFloors(info.standard) : []),
       el('h2', {}, `${word()}（${members.length}部材）`),
@@ -795,12 +837,20 @@ export function createShapeReview(host) {
   return {
     material, attach, detach, camera, orbiting, addPart,
     drawn,
+    // Something to stand on? The top of a leaf of an automatic door is not.
+    ground: (o) => drawn(o) && !(uses('doors') && isLeaf(o)),
+    // Once per frame, before it is drawn. eye: of whoever walks, in the world.
+    step(dt, eye) {
+      if (!on) return;
+      if (doors.due(inHand())) refresh(); // VR began or ended
+      if (doors.step(dt, eye)) for (const m of extra.children) { const o = m.userData.of; if (o && doors.has(o.userData)) { o.updateWorldMatrix(true, false); o.matrixWorld.decompose(m.position, m.quaternion, m.scale); } } // the marked member moves along
+    },
     get active() { return on; },
     get walking() { return walking; },
     get together() { return together; },
     single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
+    anew() { fresh = true; doors.mode = 'auto'; tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize: place,
@@ -810,6 +860,7 @@ export function createShapeReview(host) {
         visible: parts.flatMap((p) => { const s = new Set(); for (const o of meshesOf(p)) if (o.visible) for (const r of o.userData.ranges) s.add(p.info.members[r[0]].id); return [...s]; }),
         selected: selected && (selected.space ? selected.space.id : selected.part.info.members[selected.index].id), overlays: extra.children.length }),
       members: () => parts.flatMap((p) => p.info.members),
+      doors: () => ({ mode: doors.mode, still: doors.still, doors: doors.state() }),
       scene: goScene, scenes, view: () => { cam.updateMatrixWorld(); return { scene: sceneNow, at, flat: orbit.flat, matrix: cam.matrixWorld.toArray(), projection: cam.projectionMatrix.toArray(), eye: cam.position.toArray() }; },
       // the cut faces, in mm: area by member, and the members that do not close
       caps: () => cuts.map((k) => k && { at: k.at, open: [...new Set(k.open.map((o) => o.owner.info.members[o.member].id))], lines: k.lines.length / 2,

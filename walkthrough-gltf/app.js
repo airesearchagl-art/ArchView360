@@ -222,7 +222,7 @@ function prepareModel(root, shape = false, json = null) {
 // Again when a scene of the shape review shows other things: nobody stands on what is not drawn.
 function indexFloors() {
   const t0 = performance.now();
-  floorIndex = buildFloorIndex(floorMeshes.filter(review.drawn));
+  floorIndex = buildFloorIndex(floorMeshes.filter(debug.kind === 'shape' ? review.ground : review.drawn));
   debug.floorIndex = floorIndex && { triangles: floorIndex.count, cell: floorIndex.cell, ms: Math.round(performance.now() - t0) };
 }
 
@@ -834,7 +834,7 @@ canvas.addEventListener('dblclick', (e) => {
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
   const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
   const n = hit && worldNormal(hit);
-  if (hit && n && n.y > SPEC.floorNormalY) {
+  if (hit && n && n.y > SPEC.floorNormalY && (debug.kind !== 'shape' || review.ground(hit.object))) {
     rig.position.set(hit.point.x, hit.point.y, hit.point.z);
     state.floorY = hit.point.y;
   }
@@ -1153,6 +1153,7 @@ renderer.setAnimationLoop(() => {
   easeHeight(dt);
   panel.visible = xrActive() && floors.length >= 2;
   debug.floorStatus = state.floorStatus;
+  review.step(dt, headWorld(_head));
   renderer.render(scene, review.active ? review.camera() : camera);
   updateStats(dt);
 });

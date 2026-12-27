@@ -1,0 +1,129 @@
+// Shape review mode of the glTF walkthrough page: what moves or is switched inside a room.
+// Fixture: tests/fixtures/make-interior-glb.mjs, a fictional building, made in memory.
+const { test, expect } = require('@playwright/test');
+
+let lib;
+test.beforeAll(async () => { lib = await import('../fixtures/make-interior-glb.mjs'); });
+
+const settled = (page) => page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
+const files = (levels, options) => levels.map((l) => ({ name: `room_${l}.glb`, mimeType: 'model/gltf-binary', buffer: lib.interiorGlb(l, options) }));
+// places: where to start on a floor, as 「ここを開始位置に」 keeps it: { '1F': [x, y, z] } in the metres of glTF, looking north
+async function open(page, { levels = ['1F'], query = '', places = {}, ...options } = {}) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`/walkthrough-gltf.html${query}`);
+  await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  const list = files(levels, options);
+  await page.evaluate((saved) => { for (const [k, v] of saved) localStorage.setItem(k, v); }, list.flatMap((f, i) => { const p = places[levels[i]]; return p ? [[`gw-start:${f.name}:${f.buffer.length}`, JSON.stringify({ x: p[0], y: p[1], z: p[2], yaw: 0 })]] : []; }));
+  await page.setInputFiles('#gw-input', list);
+  await settled(page);
+  return errors;
+}
+const visible = (page) => page.evaluate(() => window.__gw.review.state().visible.sort().join(' '));
+const button = (page, name) => page.locator('#sr').getByRole('button', { name, exact: true });
+const scene = async (page, name) => { await page.locator('#gw-scenes').getByRole('button', { name, exact: true }).click(); await settled(page); };
+const doors = (page) => page.evaluate(() => window.__gw.review.doors());
+const door = async (page, id, level) => (await doors(page)).doors.find((d) => d.id === id && (!level || d.level === level));
+// every leaf of a door is where it should be, to a tenth of a millimetre
+async function stands(page, id, amount, level) {
+  await expect.poll(async () => (await door(page, id, level)).amount, { timeout: 15000 }).toBe(amount);
+  for (const l of (await door(page, id, level)).leaves) { const long = Math.hypot(...l.by); expect(Math.abs(l.by[1])).toBeLessThan(1e-4); expect(amount ? long : 0).toBeCloseTo(long, 4); }
+}
+
+test('automatic doors: open for someone who comes near, shut behind them', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [3, 0, -1] } });
+  await expect(page.locator('#sr')).toContainText('3か所（うちカードリーダー付き 1');
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 0);
+  await page.keyboard.down('KeyW');
+  await expect.poll(async () => (await door(page, 'd01')).near, { timeout: 15000 }).toBe(true);
+  await page.keyboard.up('KeyW');
+  await stands(page, 'd01', 1);
+  expect((await door(page, 'd01')).leaves.map((l) => Math.round(l.by[0] * 1000)).sort((a, b) => a - b)).toEqual([-850, -850, -850, 850, 850, 850]); // glass, frame and lines of both leaves
+  expect((await door(page, 'd02')).amount).toBe(0);
+  await page.keyboard.down('KeyW');
+  await expect.poll(async () => (await door(page, 'd01')).near, { timeout: 15000 }).toBe(false);
+  await page.keyboard.up('KeyW');
+  await stands(page, 'd01', 0);
+  expect(errors).toEqual([]);
+});
+
+test('automatic doors: open or shut by hand; a parent that turns and stretches; as the scene has them', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [1, 0, -1] } });
+  await button(page, '中を歩く').click();
+  await button(page, '開けたまま').click();
+  await stands(page, 'd02', 1);
+  for (const l of (await door(page, 'd02')).leaves) expect(l.by.map((v) => Math.round(v * 1e4) / 1e4 + 0)).toEqual([0, 0, 0.95]);
+  await button(page, '閉めたまま').click();
+  await stands(page, 'd02', 0);
+  await button(page, '開けたまま').click();
+  await stands(page, 'd01', 1);
+  await button(page, 'シーンの姿').click();
+  expect((await doors(page)).doors.every((d) => d.amount === 0)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('automatic doors: one door, not two, where the scene shows the open copy', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -1] } });
+  await scene(page, '扉を開いた姿');
+  expect(await visible(page)).toContain('AD-1-left-開');
+  await button(page, '中を歩く').click();
+  expect(await visible(page)).not.toContain('開');
+  expect(await visible(page)).toContain('AD-1-left');
+  await button(page, '全体').click();
+  expect(await visible(page)).toContain('AD-1-left-開');
+});
+
+test('automatic doors: a cut and a hidden category put them back; the marked leaf moves along', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -3.2] } });
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 1);
+  await page.evaluate(() => window.__gw.review.find('AD-1-left'));
+  await expect.poll(() => page.evaluate(() => Math.round(window.__gw.review.boxes()[0].min[0])), { timeout: 5000 }).toBe(1250);
+  const cut = await page.evaluate(() => { window.__gw.review.section(2, 1200); return window.__gw.review.caps()[2].faces.filter((f) => f.id === 'AD-1-left').map((f) => f.box.map(Math.round)); });
+  expect(cut).toEqual([[2100, 3980, 3000, 4020]]);
+  await page.evaluate(() => window.__gw.review.section(2, null));
+  await stands(page, 'd01', 1);
+  await page.evaluate(() => window.__gw.review.set({ hidden: ['自動扉・可動部'] }));
+  await stands(page, 'd01', 0);
+});
+
+test('automatic doors: only those of the floor one stands on, the same ID on two floors', async ({ page }) => {
+  await open(page, { levels: ['1F', '2F'], places: { '1F': [3, 0, -3], '2F': [3, 4, -3] } });
+  await button(page, '全階を表示').click(); await settled(page);
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 1, '1F');
+  expect((await door(page, 'd01', '2F')).amount).toBe(0);
+  await page.locator('#gw-floors button', { hasText: '2F' }).click(); await settled(page);
+  await stands(page, 'd01', 1, '2F');
+});
+
+test('automatic doors: what cannot be moved stands still as a whole and is named', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [3, 0, -3] }, change: (e, { door: d, leaf }) => (d.id === 'd01' && leaf === 'right' && e.autoEntrance ? { ...e, autoEntrance: { ...e.autoEntrance, slide: [1, 0.5, 0] } } : e.door && d.id === 'd02' ? { ...e, door: { ...e.door, v: 2 } } : e) });
+  await expect(page.locator('#sr [data-still]')).toContainText('1か所（指定の形が違う）');
+  await expect(page.locator('#sr [data-still]')).toContainText('1か所（読めない版の指定）');
+  await button(page, '中を歩く').click();
+  expect((await doors(page)).doors.map((d) => d.id)).toEqual([null]);
+  expect(await visible(page)).toContain('AD-1-left');
+  expect(errors).toEqual([]);
+});
+
+test('automatic doors: nothing of it without the data, or when it is switched off', async ({ page }) => {
+  await open(page, { doors: [] });
+  await expect(page.locator('#sr')).not.toContainText('自動ドア');
+  await open(page, { query: '?off=doors', places: { '1F': [3, 0, -3] } });
+  await expect(page.locator('#sr')).not.toContainText('自動ドア');
+  await button(page, '中を歩く').click();
+  expect((await doors(page)).doors).toEqual([]);
+});
+
+test('automatic doors: never in VR', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -3] } });
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 1);
+  await page.evaluate(() => { window.__gw.sim.begin(); window.__gw.sim.step(0.1, { head: { position: [0, 1.6, 0] } }); });
+  await stands(page, 'd01', 0);
+  await page.evaluate(() => window.__gw.sim.end());
+  await stands(page, 'd01', 1);
+});
