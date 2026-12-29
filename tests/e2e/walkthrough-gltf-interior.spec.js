@@ -209,6 +209,19 @@ test('shutters: another floor keeps its own; off with ?off=shutters', async ({ p
   expect(await shutters(page)).toBe('SH-1 SH-2 SH-3');
 });
 
+test('shutters above each other without curtains: a copy goes with the frame it hangs from', async ({ page }) => {
+  await open(page, { shutters: [{ id: 'low', x: 2000, width: 2000, curtain: false, half: [2] }, { id: 'high', x: 2000, width: 2000, up: 3000, curtain: false, half: [2] }] });
+  const there = async () => (await visible(page)).split(' ').filter((x) => /^S[HP]-/.test(x)).join(' ');
+  await scene(page, '扉を開いた姿');
+  expect(await there()).toBe('SH-1 SH-2 SP-1 SP-2');
+  for (const [id, left] of [['high', 'SH-1 SH-2 SP-1'], ['low', 'SH-1 SH-2 SP-2']]) {
+    await page.locator('#sr [data-k="shutter"]').selectOption({ label: `1F　${id}` });
+    await button(page, '開放').click();
+    expect(await there()).toBe(left);
+    await button(page, 'シーンに戻す').click();
+  }
+});
+
 // ---- to a floor that is pointed at
 const pose = (page) => page.evaluate(() => { const p = window.__gw.pose(); return [p.x, p.y, p.z].map((v) => Math.round(v * 100) / 100); });
 const picked = (page) => page.evaluate(() => window.__gw.review.state().selected);

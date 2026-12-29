@@ -16,6 +16,7 @@
 
 export const FRAME = 'シャッター';
 export const CURTAIN = 'シャッター幕';
+const HANGS = 6;                     // m below its frame where a copy is looked for when the shutter has no curtain of its own
 
 // -> { id, role } of a node, null when it is not one, 'bad' when what it says cannot be read
 function read(d) {
@@ -52,8 +53,13 @@ export function createShutters() {
         list.get(key)[r.role].push(d); of.set(d, [key, r.role]); own.push([key, r.role, o]);
       }
       if (!loose.length) return;
-      const places = own.filter(([key, role]) => role === 'curtain' || !list.get(key).curtain.length).map(([key, role, o]) => { const b = room(o); if (role === 'frame') b.min.y -= 6; return [key, b]; }); // no curtain: what hangs below its frame
-      for (const o of loose) { const b = room(o); const keys = new Set(places.filter(([, p]) => together(b, p)).map(([key]) => key)); if (keys.size) copies.set(o.userData, [...keys]); }
+      const places = own.filter(([key, role]) => role === 'curtain' || !list.get(key).curtain.length).map(([key, role, o]) => { const b = room(o); if (role === 'frame') b.min.y -= HANGS; return { key, b, bare: role === 'frame' }; });
+      for (const o of loose) {
+        const b = room(o); const here = places.filter((p) => together(b, p.b)); const drop = (p) => Math.abs(p.b.max.y - b.max.y);
+        // Where a curtain is, it is that one's. Else it hangs from the nearest frame, not from that of the storey above.
+        const sure = here.filter((p) => !p.bare); const least = Math.min(...here.map(drop));
+        const keys = new Set((sure.length ? sure : here.filter((p) => drop(p) < least + 0.3)).map((p) => p.key)); if (keys.size) copies.set(o.userData, [...keys]);
+      }
     },
     clear() { list = new Map(); of = new Map(); copies = new Map(); bad = new Set(); },
     // The next scene, or other files: as saved again.
