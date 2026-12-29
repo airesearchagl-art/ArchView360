@@ -39,7 +39,7 @@
         <div class="drop-zone-content">
           <div class="drop-icon">🖼️</div>
           <p class="drop-title">パノラマ画像をドラッグ＆ドロップ</p>
-          <p class="drop-sub-hint">設定JSON（.json）をドロップするとプロジェクトを復元できます</p>
+          <p class="drop-sub-hint">設定JSON（.json）をドロップするとプロジェクトを復元できます。3Dモデル（.glb）は3Dビューアで開きます</p>
           <p class="drop-sub">または</p>
           <label class="btn btn-primary" for="file-input">ファイルを選択</label>
           <p class="drop-hint">JPEG / PNG / WebP ・ 推奨サイズ：4096×2048（2:1 正距円筒図法）・ 複数ファイル同時選択可</p>
@@ -527,7 +527,7 @@
 
   <script type="module" src="vendor/three-global.js"></script>
   <script src="vendor/jszip.min.js"></script>
-  <input type="file" id="file-input"          accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
+  <input type="file" id="file-input"          accept="image/jpeg,image/png,image/webp,.glb,model/gltf-binary" multiple class="visually-hidden" />
   <input type="file" id="floorplan-input"     accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
   <input type="file" id="json-import-input"   accept=".json,application/json"          class="visually-hidden" />
   <input type="file" id="import-images-input" accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
@@ -707,6 +707,6 @@
   <!-- VR Debug Log: on-screen input state (v2.15). Local-only, never persisted. -->
   <pre id="vr-debug-log" class="vr-debug-log" style="display:none" aria-label="VR Debug Log"></pre>
 
-  <script src="script.js?v=20260720c" defer></script>
+  <script src="script.js?v=20261229a" defer></script>
 </body>
 </html>

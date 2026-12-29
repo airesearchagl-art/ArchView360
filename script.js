@@ -3546,6 +3546,135 @@ function init() {
   }
 
   // ============================================================
+  // 3D models (glb): shown in the walkthrough page, in a new tab
+  // ============================================================
+  // A dropped or picked .glb is not a panorama: it is handed to
+  // walkthrough-gltf.html, opened in a new tab, so it shows there without
+  // being picked again. Nothing is added to the project (that is the Editor's
+  // 3D model section), so this works the same in Viewer and Editor, with or
+  // without a project open.
+  //
+  // window.open() needs a click of the user's own: a drop or a file picker
+  // closing does not count (the browser would block the tab). So the files
+  // wait in a small dialog until「3Dビューアで開く」is pressed.
+  //
+  // Handover (see walkthrough-gltf/handoff.js): the new tab posts READY to
+  // this tab; only that tab (event.source) on this site (event.origin) is
+  // answered, once, with the File objects themselves (no copy, no URL).
+  const GLB_HANDOFF = Object.freeze({ ready: 'av360:glb-ready', files: 'av360:glb-files' });
+  const GLB_HANDOFF_WAIT_MS = 60000;
+  function _isGlbFile(f) { return !!f && /\.glb$/i.test(f.name || ''); }
+  function _fmtMB(bytes) { return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`; }
+
+  function openGlbInWalkthrough(files, { mode = 'auto', name = '' } = {}) {
+    const glbs = Array.from(files || []).filter(_isGlbFile);
+    if (!glbs.length) return null;
+    if (!/^https?:$/.test(location.protocol)) {
+      showGlobalError('3Dビューアは、サーバーから開いたArchView360でだけ使えます。');
+      return null;
+    }
+    let tab = null;
+    try { tab = window.open(new URL('walkthrough-gltf.html?from=project', location.href).href, '_blank'); } catch { tab = null; }
+    if (!tab) {
+      showGlobalError('3Dビューアのタブを開けませんでした。ブラウザがポップアップを止めていないか確かめてください。');
+      return null;
+    }
+    const origin = location.origin;
+    let timer = null;
+    const onMessage = (e) => {
+      if (e.source !== tab || e.origin !== origin || !e.data || e.data.type !== GLB_HANDOFF.ready) return;
+      window.removeEventListener('message', onMessage); clearTimeout(timer);
+      try {
+        tab.postMessage({ type: GLB_HANDOFF.files, files: glbs, mode, name }, origin);
+      } catch (err) {
+        showGlobalError(`3Dビューアにファイルを渡せませんでした: ${err.message}`);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    timer = setTimeout(() => window.removeEventListener('message', onMessage), GLB_HANDOFF_WAIT_MS);
+    return tab;
+  }
+
+  // The dialog that holds dropped/picked glbs until the user's click.
+  let _glbPending = [];
+  let _glbDialog = null;
+  function _glbDialogEl() {
+    if (_glbDialog) return _glbDialog;
+    const el = document.createElement('div');
+    el.id = 'glb-open-modal'; el.className = 'modal-overlay'; el.style.display = 'none';
+    el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'glb-open-title');
+    el.innerHTML =
+      '<div class="modal-box" style="max-width:480px">' +
+        '<div class="modal-hd"><span class="modal-title" id="glb-open-title">3Dモデル（GLB）を開く</span>' +
+        '<button type="button" class="modal-close-btn" data-glb="cancel" aria-label="閉じる">✕</button></div>' +
+        '<div class="modal-body">' +
+          '<ul class="import-files-list" id="glb-open-list"></ul>' +
+          '<p class="import-note">3Dビューアを別のタブで開いて表示します。プロジェクトには入りません。' +
+          'ファイルはこの端末の中だけで扱い、どこにも送りません。</p>' +
+        '</div>' +
+        '<div class="modal-ft">' +
+          '<button type="button" class="btn btn-secondary" data-glb="cancel">キャンセル</button>' +
+          '<button type="button" class="btn btn-secondary" data-glb="more">ほかの階も選ぶ</button>' +
+          '<button type="button" class="btn btn-primary" data-glb="open" id="glb-open-btn">3Dビューアで開く</button>' +
+        '</div>' +
+      '</div>' +
+      '<input type="file" id="glb-open-input" accept=".glb,model/gltf-binary" multiple class="visually-hidden">';
+    document.body.appendChild(el);
+    const input = el.querySelector('#glb-open-input');
+    el.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-glb]')?.dataset.glb || (e.target === el ? 'cancel' : null);
+      if (act === 'cancel') _closeGlbDialog();
+      else if (act === 'more') input.click();
+      else if (act === 'open') {
+        const files = _glbPending;
+        if (openGlbInWalkthrough(files)) _closeGlbDialog();
+      }
+    });
+    el.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // keep the viewer's shortcuts out of the dialog
+      if (e.key === 'Escape') _closeGlbDialog();
+    });
+    input.addEventListener('change', () => {
+      const picked = Array.from(input.files || []);
+      input.value = '';
+      if (picked.length) _showGlbDialog(picked);
+    });
+    _glbDialog = el;
+    return el;
+  }
+  function _closeGlbDialog() {
+    _glbPending = [];
+    if (_glbDialog) hideEl(_glbDialog);
+  }
+  function _showGlbDialog(files) {
+    const el = _glbDialogEl();
+    const seen = new Set(_glbPending.map(f => `${f.name}\n${f.size}`));
+    for (const f of files.filter(_isGlbFile)) {
+      const k = `${f.name}\n${f.size}`;
+      if (!seen.has(k)) { seen.add(k); _glbPending.push(f); }
+    }
+    if (!_glbPending.length) return;
+    const list = el.querySelector('#glb-open-list');
+    list.replaceChildren(..._glbPending.map(f => {
+      const li = document.createElement('li');
+      li.className = 'import-file-item';
+      const cat = document.createElement('span'); cat.className = 'import-file-cat'; cat.textContent = '🧊';
+      li.append(cat, `${f.name}（${_fmtMB(f.size)}）`);
+      return li;
+    }));
+    showEl(el);
+    el.querySelector('#glb-open-btn').focus();
+  }
+  // Takes the glbs out of a drop or a pick. Returns what is left for the
+  // usual panorama / JSON paths.
+  function _takeGlbFiles(files) {
+    const all = Array.from(files || []);
+    const glbs = all.filter(_isGlbFile);
+    if (glbs.length) _showGlbDialog(glbs);
+    return glbs.length ? all.filter(f => !_isGlbFile(f)) : all;
+  }
+
+  // ============================================================
   // Drop zone — supports panorama images, JSON, or JSON + images together
   // ============================================================
   dropZone.addEventListener('dragover', (e) => {
@@ -3562,13 +3691,16 @@ function init() {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); }
   });
   fileInput.addEventListener('change', () => {
-    if (fileInput.files.length) handleFiles(fileInput.files);
+    const rest = _takeGlbFiles(fileInput.files);
+    if (rest.length) handleFiles(rest);
     fileInput.value = '';
   });
 
   function _handleDropZoneFiles(files) {
     const zipFiles   = files.filter(f => f.name.toLowerCase().endsWith('.zip') || f.type === 'application/zip' || f.type === 'application/x-zip-compressed');
     if (zipFiles.length > 0) { _doImportZipPackage(zipFiles[0]); return; }
+    files = _takeGlbFiles(files);
+    if (!files.length) return;
 
     const jsonFiles  = files.filter(f => f.name.endsWith('.json') || f.type === 'application/json');
     const imageFiles = files.filter(f => ['image/jpeg','image/png','image/webp'].includes(f.type));
@@ -8973,7 +9105,8 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     const dropped = Array.from(e.dataTransfer.files);
     const zipFiles = dropped.filter(f => f.name.toLowerCase().endsWith('.zip') || f.type === 'application/zip' || f.type === 'application/x-zip-compressed');
     if (zipFiles.length > 0) { _doImportZipPackage(zipFiles[0]); return; }
-    handleFiles(e.dataTransfer.files); // always adds, never replaces
+    const rest = _takeGlbFiles(dropped);
+    if (rest.length) handleFiles(rest); // always adds, never replaces
   });
 
   // ============================================================

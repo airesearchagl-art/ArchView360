@@ -34,6 +34,7 @@ import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
 import { createShapeReview, seeThrough, shapeInfo } from './shape-review.js';
 import { NotReadable, floorOf, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
+import { acceptHandoff } from './handoff.js';
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -782,6 +783,16 @@ window.addEventListener('drop', (e) => {
     });
   }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 })();
+
+// ?from=project — glb files handed over by the panorama page (handoff.js).
+if (!window.SHC_PACKAGE) {
+  debug.handoff = null;
+  const listening = acceptHandoff({
+    onFiles: (files, mode, name) => { ui.mode.value = mode; debug.handoff = { mode, name, files: files.length }; setFiles(files); },
+    onError: (text) => { debug.handoff = { error: text }; showMessage(text, true, 0); },
+  });
+  if (listening && debug.handoff === null) debug.handoff = 'waiting';
+}
 
 ui.reset.addEventListener('click', () => { if (startPose) applyPose(startPose); });
 ui.saveStart.addEventListener('click', () => {
