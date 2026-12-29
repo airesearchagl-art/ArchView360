@@ -61,13 +61,21 @@ test('floors that are small files but large once read: 全階を表示 asks firs
 
 test('a floor with an odd primitive (no POSITION) still opens beside a good one', async ({ page }) => {
   const { json, bin } = parse(fs.readFileSync(FX('shape_2F.glb')));
-  json.meshes.push({ name: 'odd', primitives: [{ attributes: { NORMAL: 0 } }] }); // valid glTF; nothing to draw
+  json.meshes.push({ name: 'odd', primitives: [{ attributes: { NORMAL: 0 } }] }); // no POSITION: nothing to draw
   const odd = { name: 'shape_2F.glb', mimeType: 'model/gltf-binary', buffer: build(json, bin) };
   const errors = await open3d(page, ['shape_1F.glb', odd]);
   expect(await page.evaluate(() => [window.__gw.error, window.__gw.floors.map((f) => f.label)])).toEqual([null, ['1F', '2F']]);
   await page.locator('#gw-floors button', { hasText: '2F' }).click();
   await page.waitForFunction(() => window.__gw.loaded && window.__gw.currentFloor === '2F');
   expect(await page.evaluate(() => window.__gw.error)).toBeNull();
+  expect(errors).toEqual([]);
+});
+
+test('a floor whose generator is not text still opens beside a good one', async ({ page }) => {
+  const { json, bin } = parse(fs.readFileSync(FX('shape_2F.glb')));
+  json.asset.generator = { toString: 1 }; // not as glTF says (a string): made by hand
+  const errors = await open3d(page, ['shape_1F.glb', { name: 'shape_2F.glb', mimeType: 'model/gltf-binary', buffer: build(json, bin) }]);
+  expect(await page.evaluate(() => [window.__gw.error, window.__gw.floors.map((f) => f.label)])).toEqual([null, ['1F', '2F']]);
   expect(errors).toEqual([]);
 });
 

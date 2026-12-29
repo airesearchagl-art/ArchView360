@@ -585,8 +585,9 @@ function describeFloor(name, json, size = 0) {
   const byName = floorInfo(name); const own = floorOf(json);
   const told = {};
   if (json) {
-    told.facts = { marked: isMarked(json), sketchUp: isSketchUp(json) };
-    // a glb of an odd shape (a primitive without POSITION, ...) is still opened: its weight is then not known
+    // A glb of an odd shape (a primitive without POSITION, a generator that is not text, ...)
+    // is still opened as before: what could not be told is left to be read when it is opened.
+    try { told.facts = { marked: isMarked(json), sketchUp: isSketchUp(json) }; } catch { /* kindOf reads the head itself */ }
     try { told.triangles = placedTriangles(json); told.unpacked = unpackedBytes(json, size); } catch { told.triangles = undefined; delete told.unpacked; }
   }
   return { ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }), ...told };
@@ -598,9 +599,9 @@ function unpackedBytes(json, size) {
   let grow = 0;
   for (const v of Array.isArray(json.bufferViews) ? json.bufferViews : []) {
     const e = ext(v);
-    if (e && Number.isFinite(e.byteLength) && Number.isFinite(v.byteLength)) grow += v.byteLength - e.byteLength;
+    if (e && Number.isFinite(e.byteLength) && Number.isFinite(v.byteLength)) grow += Math.max(0, v.byteLength) - Math.max(0, e.byteLength);
   }
-  return Math.max(size, size + grow);
+  return Number.isFinite(grow) ? Math.max(size, size + grow) : size;
 }
 
 function sortFloors(list) {
