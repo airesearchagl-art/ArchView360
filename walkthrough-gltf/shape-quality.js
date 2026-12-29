@@ -3,8 +3,9 @@
 //   light     as before: lit, no reflections, no shades. Also used from outside, in a cut and in VR.
 //   standard  the gloss of the glb (roughness, metal, normal maps) under a plain room light, shades
 //             where surfaces meet (under furniture, along walls), sharper pictures at a low angle.
-//   high      the same, finer; pictures with a little relief; and, when one stands still, the glass
-//             that takes the most of the view reflects the room.
+//   high      the same, finer; pictures with a little relief; round things that are made of flat faces lit
+//             as round (shape-smooth.js); and the glass that takes the most of the view reflects the room:
+//             soft while one moves, clear a moment after one stops.
 //
 // Nothing is written into the glb or its light materials: a second material is made for each, and
 // the meshes change over. Everything made here is freed again with the model. What goes wrong
@@ -15,6 +16,7 @@
 // leaves no shade behind.
 
 import * as THREE from 'three';
+import { softNormals } from './shape-smooth.js';
 
 export const MODES = [['light', '軽量'], ['standard', '標準'], ['high', '高精細']];
 const nameOf = (m) => MODES.find(([k]) => k === m)[1];
@@ -29,7 +31,9 @@ const SHADE = { radius: 0.7, strength: 0.19, deep: 0.5, reach: 30 }; // m, -, ho
 const ROOM = { env: 0.3, sky: 1.25, sun: 1.0 };           // the room light, and what is left of the other two
 const GLASS = { rough: 0.06, env: 2 };                     // clear, and the glb says nothing better than "matt"
 const RELIEF = 0.0012;                // m between the dark and the bright of a picture
-const STILL = 250;                    // ms without moving before the glass reflects
+const STILL = 150;                    // ms without moving: one stands
+const SOFT = { small: 0.5, wide: 1 / 100, look: 200, wait: 400, in: 350, out: 180, clear: 600, blur: 250 }; // the reflection on the way: its size against the clear one; how far it is blurred, of its width; ms between two looks which glass it is, and at most for the answer; ms to come, to go, to get clear and to get soft again
+const SPARE = 6;                      // ms of a picture that may go into the round things, until they are done
 const MIRROR = { size: 1024, triangles: 4e4, planes: 12, far: 15, least: 0.01, rough: 0.4 }; // px; of clear faces, at most; how many planes are looked at; m; share of the view; frosted glass shows no picture
 const SLOW = { ms: 50, over: 3000, wait: 1500 };           // the middle frame of so many ms takes longer than this: one step down
 const SOLID = 10; const SEEN = 11;    // layers: what casts shades; what a glass shows (VR uses 1 and 2)
@@ -74,6 +78,20 @@ const SOFTEN = `${DEPTH}
     }
     gl_FragColor = vec4(vec3(sum / max(all, 1e-4)), 1.0);
   }`;
+// The room in the glass: from behind it, softened by `soft` (0: clear). A tent of nine looks into the smaller copies.
+const MIRRORED = `
+  uniform sampler2D room; uniform float show, soft, wide; uniform vec3 n; uniform vec2 px; varying vec3 at;
+  vec3 look(vec2 p, float l) { return min(textureLod(room, clamp(p, 0.0, 1.0), l).rgb, vec3(1.0)); }
+  void main() {
+    vec2 p = gl_FragCoord.xy * px; p.x = 1.0 - p.x; float f = pow(1.0 - abs(dot(normalize(cameraPosition - at), n)), 5.0);
+    vec2 s = vec2(textureSize(room, 0)); float r = soft * wide * s.x; vec3 c;
+    if (r < 0.05) c = look(p, 0.0); else {
+      float l = max(0.0, log2(r)); vec2 d = r / s; c = 4.0 * look(p, l);
+      c += 2.0 * (look(p + vec2(d.x, 0.0), l) + look(p - vec2(d.x, 0.0), l) + look(p + vec2(0.0, d.y), l) + look(p - vec2(0.0, d.y), l));
+      c += look(p + d, l) + look(p - d, l) + look(p + vec2(d.x, -d.y), l) + look(p + vec2(-d.x, d.y), l); c /= 16.0;
+    }
+    gl_FragColor = linearToOutputTexel(vec4(c, 1.0)); gl_FragColor.a = show * min(0.1 + 0.9 * f, 0.5);
+  }`;
 const LAY = 'uniform sampler2D shades; varying vec2 at; void main() { gl_FragColor = vec4(texture2D(shades, at).xxx, 1.0); }';
 
 // A plain lit room, seen from its middle, for the gloss: light panels on a pale ceiling, grey walls, a darker floor.
@@ -99,6 +117,13 @@ export function createQuality(host) {
   let trouble = null;                 // said by the graphics card while drawing
   let mirrors = null;                 // the planes of the glass, once they are needed
   let shown = null;                   // the plane that reflects now
+  let aim = null;                     // the one that should
+  let show = 0; let clear = 0;        // how much of the reflection is there, and how clear it is, 0 to 1
+  let dirty = true;                   // the room or the eye moved since the reflection was drawn
+  let tick = 0; let looked = 0; let settled = -1; let asked = null; // the last picture; the last look which glass; the stop it was done for; a look that is on its way
+  let glide = true; let moving = 0;   // also on the way (not when that is too slow); how many of the timed pictures had it
+  let work = null;                    // the round things still to be worked out
+  const even = new WeakSet();         // geometries without any
   const last = new THREE.Matrix4(); const lastView = new THREE.Matrix4(); let movedAt = 0; let stale = true; // the shades are to be drawn again
   let times = []; let since = 0; let before = 0; const patient = new Set(); // modes chosen again after they were too slow
   let calls = 0; let ratio = null; let coarse = false;
@@ -121,9 +146,12 @@ export function createQuality(host) {
     if (l.emissive) { f.emissive.copy(l.emissive); f.emissiveIntensity = l.glow; }
     if (l.maps.normalMap && l.normalScale) f.normalScale.copy(l.normalScale);
     if (l.maps.aoMap) f.aoMapIntensity = l.aoMapIntensity;
+    f.onBeforeCompile = roundly;
     f.userData.see = m.userData.see; f.userData.relief = !!m.map && !l.maps.normalMap && !l.see && !m.transparent && !m.alphaTest;
     fine.set(m, f); return f;
   }
+  // Lit by the second normals where a mesh has them and they are not 0.
+  function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
   const meshes = function* () { for (const p of parts) { const list = []; p.root.traverse((o) => { if (o.isMesh || o.isLineSegments) list.push(o); }); yield* list; } };
   const each = (material, f) => (Array.isArray(material) ? material.map(f) : f(material));
   const back = new Map();             // the finer one -> the light one
@@ -138,6 +166,19 @@ export function createQuality(host) {
   }
   // Relief: only in `high`.
   function relief(on) { for (const f of fine.values()) if (f.userData.relief && !!f.bumpMap !== on) { f.bumpMap = on ? f.map : null; f.bumpScale = RELIEF; f.needsUpdate = true; } }
+  // Round things: only in `high`. A little of it with each picture, so that nobody waits.
+  function* rounding() {
+    const by = new Map(); for (const o of meshes()) if (o.isMesh && o.geometry.index) { if (!by.has(o.geometry)) by.set(o.geometry, []); by.get(o.geometry).push(o); }
+    for (const [geo, list] of [...by].sort((a, b) => a[0].index.count - b[0].index.count)) {
+      if (!geo.attributes.round4 && !even.has(geo)) {
+        const m = list[0]; m.updateWorldMatrix(true, false); const soft = yield* softNormals(geo, m.matrixWorld.getMaxScaleOnAxis());
+        if (soft) geo.setAttribute('round4', new THREE.BufferAttribute(soft, 4, true)); else even.add(geo);
+      }
+      if (geo.attributes.round4) { for (const o of list) for (const f of [].concat(o.material)) if (back.has(f) && f.defines.ROUND === undefined) { f.defines.ROUND = ''; f.needsUpdate = true; } dirty = true; }
+    }
+  }
+  function round(on) { work = on ? rounding() : null; if (!on) for (const f of fine.values()) if (f.defines.ROUND !== undefined) { delete f.defines.ROUND; f.needsUpdate = true; } }
+  function unround() { work = null; for (const o of meshes()) if (o.isMesh) o.geometry.deleteAttribute('round4'); }
   // Pictures sharper at a low angle: a setting of the picture on the graphics card, so it is not sent again.
   const ext = gl.getExtension('EXT_texture_filter_anisotropic');
   function sharpen(on) {
@@ -201,10 +242,21 @@ export function createQuality(host) {
   }
 
   // ---- glass that reflects. The planes of all clear faces, each with its triangles.
+  // Frosted, also where only a picture says so (its green, on the whole).
+  const frost = new Map();
+  function frosted(m) {
+    if (!m.roughnessMap) return m.roughness > MIRROR.rough;
+    if (!frost.has(m)) {
+      let rough = 0;
+      try { const c = document.createElement('canvas'); c.width = c.height = 16; const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(m.roughnessMap.image, 0, 0, 16, 16); const d = x.getImageData(0, 0, 16, 16).data; for (let i = 1; i < d.length; i += 4) rough += d[i]; rough *= m.roughness / 255 / 256; } catch { /* a picture that cannot be read here: not frosted */ }
+      frost.set(m, rough > MIRROR.rough);
+    }
+    return frost.get(m);
+  }
   function planesOf() {
     const found = new Map(); const a = new THREE.Vector3(); const b = new THREE.Vector3(); const c = new THREE.Vector3(); const n = new THREE.Vector3(); let count = 0;
     for (const o of meshes()) {
-      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || (o.material.roughness > MIRROR.rough && !o.material.roughnessMap) || !o.geometry.index) continue;
+      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || frosted(o.material) || !o.geometry.index) continue;
       const pos = o.geometry.attributes.position; const idx = o.geometry.index; o.updateWorldMatrix(true, false);
       if ((count += idx.count / 3) > MIRROR.triangles) return []; // figured or curved glass without end: no reflections, rather than a stop
       for (let i = 0; i + 2 < idx.count; i += 3) {
@@ -223,58 +275,98 @@ export function createQuality(host) {
     });
   }
   const visible = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
+  const turn = (m) => new THREE.Matrix4().copy(m).invert();
+  const inView = (cam) => new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, turn(cam.matrixWorld)));
+  const eyeAt = (cam) => new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld);
+  const offs = (p, eye) => p.normal.dot(eye) - p.at; // m in front of the plane, or behind it
+  const there = (p, cam) => Math.abs(offs(p, eyeAt(cam))) > 0.03 && inView(cam).intersectsBox(p.box) && p.faces.some((m) => visible(m.userData.of));
   // Which plane takes the most of the view, counted on a small picture with everything solid in front of it.
-  function choose(cam) {
-    const eye = new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld); const cone = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, new THREE.Matrix4().copy(cam.matrixWorld).invert()));
-    const list = mirrors.filter((p) => { p.off = p.normal.dot(eye) - p.at; return Math.abs(p.off) > 0.03 && p.box.distanceToPoint(eye) < MIRROR.far && cone.intersectsBox(p.box) && p.faces.some((m) => visible(m.userData.of)); })
-      .sort((p, q) => q.area / (1 + q.box.distanceToPoint(eye) ** 2) - p.area / (1 + p.box.distanceToPoint(eye) ** 2)).slice(0, MIRROR.planes);
-    if (!list.length) return null;
+  // The count is fetched when the graphics card has it, some pictures later: waiting for it would hold up this one.
+  function ask(cam) {
+    const eye = eyeAt(cam); const view = inView(cam); const near = (p) => p.box.distanceToPoint(eye);
+    const list = mirrors.filter((p) => Math.abs(offs(p, eye)) > 0.03 && near(p) < MIRROR.far && view.intersectsBox(p.box) && p.faces.some((m) => visible(m.userData.of)))
+      .sort((p, q) => q.area / (1 + near(q) ** 2) - p.area / (1 + near(p) ** 2)).slice(0, MIRROR.planes);
+    drop(); if (!list.length) { aim = null; return; }
     const W = 96; const H = Math.max(8, Math.round(W * size.y / size.x)); if (kit.targets.vote && kit.targets.vote.height !== H) { kit.targets.vote.dispose(); delete kit.targets.vote; }
     const vote = kit.targets.vote ||= target(W, H, { depthBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    const stage = new THREE.Scene(); const mats = [];
+    const stage = new THREE.Scene(); const mats = []; const n = W * H * 4; const ground = scene.background;
     try {
       list.forEach((p, i) => { const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false }); mat.color.setRGB((i + 1) / 255, 0, 0); mats.push(mat); for (const m of p.faces) if (visible(m.userData.of)) { m.material = mat; m.matrix.copy(m.userData.of.matrixWorld); m.layers.enable(SOLID); stage.add(m); } });
-      scene.overrideMaterial = kit.solid; scene.background = null; const e = eyeOf(cam, SOLID); draw(scene, e, vote); scene.overrideMaterial = null;
+      scene.overrideMaterial = kit.solid; scene.background = null; const e = eyeOf(cam, SOLID); draw(scene, e, vote); scene.overrideMaterial = null; scene.background = ground;
       renderer.autoClear = false; draw(stage, e, vote); renderer.autoClear = true;
-      const px = new Uint8Array(W * H * 4); renderer.readRenderTargetPixels(vote, 0, 0, W, H, px); const n = new Array(list.length + 1).fill(0); for (let i = 0; i < px.length; i += 4) if (px[i] <= list.length) n[px[i]]++;
-      let best = 0; for (let i = 1; i < n.length; i++) if (n[i] > (best ? n[best] : W * H * MIRROR.least)) best = i;
-      return best ? list[best - 1] : null;
+      asked = { list, W, H, px: new Uint8Array(n) };
+      asked.box = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, asked.box);
+      try { gl.bufferData(gl.PIXEL_PACK_BUFFER, n, gl.STREAM_READ); renderer.setRenderTarget(vote); gl.readPixels(0, 0, W, H, gl.RGBA, gl.UNSIGNED_BYTE, 0); } finally { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); }
+      asked.done = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush();
     } finally { stage.clear(); for (const m of mats) m.dispose(); }
   }
+  function answer(t) { // after a while, waited for all the same
+    const s = gl.clientWaitSync(asked.done, 0, 0); if (s === gl.TIMEOUT_EXPIRED && t - looked < SOFT.wait) return; if (s === gl.WAIT_FAILED) { drop(); return; }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, asked.box); try { gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, asked.px); } finally { gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null); }
+    count();
+  }
+  function count() {
+    const { list, W, H, px } = asked; drop(); const n = new Array(list.length + 1).fill(0); for (let i = 0; i < px.length; i += 4) if (px[i] <= list.length) n[px[i]]++;
+    let best = 0; for (let i = 1; i < n.length; i++) if (n[i] > (best ? n[best] : W * H * MIRROR.least)) best = i;
+    const now = list.indexOf(shown) + 1; if (now && best && n[now] > 0.6 * n[best]) best = now; // not to and fro between two
+    aim = best ? list[best - 1] : null;
+  }
+  function drop() { if (asked?.done) gl.deleteSync(asked.done); if (asked?.box) gl.deleteBuffer(asked.box); asked = null; }
+
   // The room as seen from behind the glass. Clear things are left out, so no reflection holds another.
-  function reflect(cam, p, ground) {
-    scene.background = ground;
-    const k = Math.min(0.5, MIRROR.size / Math.max(size.x, size.y)); const W = Math.max(1, Math.round(size.x * k)); const H = Math.max(1, Math.round(size.y * k));
-    if (kit.targets.mirror && (kit.targets.mirror.width !== W || kit.targets.mirror.height !== H)) { kit.targets.mirror.dispose(); delete kit.targets.mirror; }
-    kit.targets.mirror ||= target(W, H, { depthBuffer: true, type: gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? THREE.HalfFloatType : THREE.UnsignedByteType, samples: 4 });
-    const side = Math.sign(p.off); const n = p.normal.clone().multiplyScalar(side); const d = -p.at * side; // the plane, facing the eye
+  function reflect(cam, p, name) {
+    const k = Math.min(0.5, MIRROR.size / Math.max(size.x, size.y)) * (name === 'mirror' ? 1 : SOFT.small); const W = Math.max(1, Math.round(size.x * k)); const H = Math.max(1, Math.round(size.y * k)); const T = kit.targets;
+    if (T[name] && (T[name].width !== W || T[name].height !== H)) { T[name].dispose(); delete T[name]; }
+    T[name] ||= target(W, H, { depthBuffer: true, type: gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? THREE.HalfFloatType : THREE.UnsignedByteType, samples: name === 'mirror' ? 4 : 0, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    const side = Math.sign(offs(p, eyeAt(cam))); const n = p.normal.clone().multiplyScalar(side); const d = -p.at * side; // the plane, facing the eye
     const flip = new THREE.Matrix4().set(1 - 2 * n.x * n.x, -2 * n.x * n.y, -2 * n.x * n.z, -2 * n.x * d, -2 * n.x * n.y, 1 - 2 * n.y * n.y, -2 * n.y * n.z, -2 * n.y * d, -2 * n.x * n.z, -2 * n.y * n.z, 1 - 2 * n.z * n.z, -2 * n.z * d, 0, 0, 0, 1);
     const e = eyeOf(cam, SEEN); e.matrixWorld.premultiply(flip).multiply(new THREE.Matrix4().makeScale(-1, 1, 1)); e.matrixWorldInverse.copy(e.matrixWorld).invert(); // mirrored twice: the faces keep their winding, the picture is turned round
     // what is behind the glass is cut off by the near side of the view (Lengyel 2005)
     const plane = new THREE.Plane(n, d - 0.004).applyMatrix4(e.matrixWorldInverse); const P = e.projectionMatrix.elements; const c = new THREE.Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
     const q = new THREE.Vector4((Math.sign(c.x) + P[8]) / P[0], (Math.sign(c.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]); c.multiplyScalar(2 / c.dot(q)); P[2] = c.x; P[6] = c.y; P[10] = c.z + 1; P[14] = c.w; e.projectionMatrixInverse.copy(e.projectionMatrix).invert();
-    draw(scene, e, kit.targets.mirror);
-    kit.glass ||= new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
-      uniforms: { room: { value: null }, show: { value: 0 }, n: { value: new THREE.Vector3() }, px: { value: new THREE.Vector2() } },
-      vertexShader: 'varying vec3 at; void main() { vec4 w = modelMatrix * vec4(position, 1.0); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
-      fragmentShader: `uniform sampler2D room; uniform float show; uniform vec3 n; uniform vec2 px; varying vec3 at;
-        void main() { vec2 p = gl_FragCoord.xy * px; p.x = 1.0 - p.x; float f = pow(1.0 - abs(dot(normalize(cameraPosition - at), n)), 5.0);
-          gl_FragColor = linearToOutputTexel(vec4(clamp(texture2D(room, p).rgb, 0.0, 1.0), 1.0)); gl_FragColor.a = show * min(0.1 + 0.9 * f, 0.5); }` });
-    kit.glass.uniforms.room.value = kit.targets.mirror.texture; kit.glass.uniforms.n.value.copy(n); kit.glass.uniforms.px.value.set(1 / size.x, 1 / size.y); kit.glass.uniforms.show.value = 0;
-    kit.panes = new THREE.Group(); for (const m of p.faces) if (visible(m.userData.of)) { m.material = kit.glass; m.matrix.copy(m.userData.of.matrixWorld); m.layers.set(0); m.renderOrder = 5; kit.panes.add(m); }
-    scene.add(kit.panes); kit.panes.updateMatrixWorld(true); shown = p;
+    draw(scene, e, T[name]);
+    const u = kit.glass.uniforms; u.room.value = T[name].texture; u.n.value.copy(n); u.px.value.set(1 / size.x, 1 / size.y);
+    for (const m of kit.panes.children) { m.visible = visible(m.userData.of); m.matrix.copy(m.userData.of.matrixWorld); } kit.panes.updateMatrixWorld(true);
+    shown.from = name; dirty = false;
   }
-  function plain() { if (kit?.panes) { scene.remove(kit.panes); kit.panes.clear(); kit.panes = null; } shown = null; }
+  function pane(p) { // the glass that reflects from now on
+    plain(); shown = p; if (!p) return;
+    kit.glass ||= new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
+      uniforms: { room: { value: null }, show: { value: 0 }, soft: { value: 1 }, wide: { value: SOFT.wide }, n: { value: new THREE.Vector3() }, px: { value: new THREE.Vector2() } },
+      vertexShader: 'varying vec3 at; void main() { vec4 w = modelMatrix * vec4(position, 1.0); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }', fragmentShader: MIRRORED });
+    kit.panes = new THREE.Group(); for (const f of p.faces) { const m = new THREE.Mesh(f.geometry, kit.glass); m.matrixAutoUpdate = false; m.frustumCulled = false; m.renderOrder = 5; m.userData.of = f.userData.of; kit.panes.add(m); }
+    scene.add(kit.panes); dirty = true;
+  }
+  function plain() { if (kit?.panes) { scene.remove(kit.panes); kit.panes.clear(); kit.panes = null; } shown = null; show = 0; }
+
+  // Once per picture: which glass, how much of it, how clear; and the room in it anew when something moved.
+  const ease = (x) => x * x * (3 - 2 * x);
+  function mirror(cam, t) {
+    const dt = Math.min(100, t - tick); tick = t; const still = t - movedAt >= STILL;
+    mirrors ||= planesOf();
+    if (!mirrors.length) return;
+    if (asked) answer(t);
+    if (still ? settled !== movedAt : glide && !asked && t - looked > SOFT.look) { looked = t; if (still) settled = movedAt; ask(cam); }
+    const on = shown && there(shown, cam); if (shown && !on) show = 0;
+    if (shown !== aim) { show = Math.max(0, show - dt / SOFT.out); if (!show) { if (aim && (glide || still)) pane(aim); else plain(); } }
+    else if (shown) show = still || glide ? Math.min(1, show + dt / SOFT.in) : Math.max(0, show - dt / SOFT.out);
+    if (!shown || (shown === aim && !on && !there(shown, cam))) { if (kit.panes) kit.panes.visible = false; clear = 0; return; }
+    clear = still ? Math.min(1, clear + dt / SOFT.clear) : Math.max(0, clear - dt / SOFT.blur);
+    const from = still || clear > 0 ? 'mirror' : 'glance'; kit.panes.visible = show > 0; if (!show) return;
+    if (dirty || shown.from !== from) reflect(cam, shown, from);
+    if (!still) moving++;
+    const u = kit.glass.uniforms; u.show.value = ease(show); u.soft.value = 1 - ease(clear);
+  }
 
   // ---- in and out
   function off() {
     plain(); if (now === 'light') return; now = 'light';
-    change(false); sharpen(false); renderer.debug.onShaderError = null;
+    change(false); sharpen(false); round(false); drop(); renderer.debug.onShaderError = null;
     if (kit) { host.lights.sky.intensity = kit.sky; host.lights.sun.intensity = kit.sun; }
     if (ratio !== null) { const r = ratio; ratio = null; if (Math.abs(renderer.getPixelRatio() - r) > 1e-3) renderer.setPixelRatio(r); }
   }
   function free() {
-    off(); for (const f of fine.values()) { f.map = f.bumpMap = null; f.dispose(); } fine.clear(); back.clear();
+    off(); unround(); frost.clear(); aim = null; for (const f of fine.values()) { f.map = f.bumpMap = null; f.dispose(); } fine.clear(); back.clear();
     for (const p of mirrors || []) for (const m of p.faces) { m.geometry.deleteAttribute('position'); m.geometry.dispose(); } mirrors = null;
     if (kit) { kit.room?.dispose(); for (const t of Object.values(kit.targets)) { t.depthTexture?.dispose(); t.dispose(); } for (const x of [...kit.made, kit.shades, kit.soften, kit.lay, kit.glass]) x?.dispose(); kit = null; }
   }
@@ -286,7 +378,7 @@ export function createQuality(host) {
       if (!kit) begin();
       now = m;
       if (from === 'light') change(true);
-      relief(m === 'high'); shaders(SPEC[m]); fit(); plain(); stale = true; times = []; since = performance.now(); before = 0; movedAt = since;
+      relief(m === 'high'); round(m === 'high'); shaders(SPEC[m]); fit(); plain(); drop(); aim = null; stale = dirty = true; times = []; moving = 0; since = performance.now(); before = 0; movedAt = tick = since; looked = 0; clear = 0; settled = -1;
     } catch (e) { console.warn('shape-quality:', e); if (now === 'light') now = m; fail(String(e.message || e)); }
   }
   host.canvas.addEventListener('webglcontextlost', () => { if (now !== 'light' || kit) { free(); mode = 'light'; kit = null; trouble = null; host.lost = true; } });
@@ -296,8 +388,9 @@ export function createQuality(host) {
     const d = before ? t - before : 0; before = t;
     if (t - since < SLOW.wait || d <= 0 || d > 1000 || patient.has(now)) return;
     times.push(d); if (times.reduce((s, x) => s + x, 0) < SLOW.over || times.length < 8) return;
-    const mid = times.sort((a, b) => a - b)[times.length >> 1]; times = [];
+    const mid = times.sort((a, b) => a - b)[times.length >> 1]; const often = moving > times.length / 4; times = []; moving = 0;
     if (mid <= SLOW.ms) return;
+    if (now === 'high' && glide && often) { glide = false; patient.add('high?'); since = t; host.message('この端末では重いので、動いている間のガラスの映り込みを止めました。止まると映ります。'); return; }
     if (now === 'standard' && !coarse && size.x * size.y > COARSE * 1.1) { coarse = true; patient.add('standard?'); since = t; try { fit(); host.message('この端末では重いので、描く細かさを下げました。'); } catch (e) { fail(String(e.message || e)); } return; }
     const slow = now; mode = slow === 'high' ? 'standard' : 'light'; patient.add(`${slow}?`);
     host.message(`この端末では重いので、画質を「${nameOf(slow)}」から「${nameOf(mode)}」に下げました。右のパネルで選び直せます。`); host.changed();
@@ -310,12 +403,12 @@ export function createQuality(host) {
     free() { free(); looks.forEach((l) => { for (const t of new Set(Object.values(l.maps))) if (t) { t.dispose(); t.image?.close?.(); } }); looks.clear(); parts = []; },
     get mode() { return mode; },
     get now() { return now; },
-    choose(m) { const again = coarse && m === now; coarse = false; if (again || patient.has(`${m}?`)) patient.add(m); mode = m; if (again) this.resize(); try { localStorage.setItem(KEY, m); } catch { /* private mode */ } },
+    choose(m) { const again = (coarse || !glide) && m === now; coarse = false; glide = true; if (again || patient.has(`${m}?`)) patient.add(m); mode = m; if (again) this.resize(); try { localStorage.setItem(KEY, m); } catch { /* private mode */ } },
     due: (walks, away) => (walks ? mode : 'light') !== now || (away && !!kit),
     // Someone walks, or stopped -> it changed. away: VR needs the memory
     control(walks, away) { if (!this.due(walks, away)) return false; if (walks && mode !== 'light') on(mode); else off(); if (mode === 'light' || away) free(); return true; },
-    resize() { if (now !== 'light') { try { fit(); plain(); movedAt = performance.now(); } catch (e) { fail(String(e.message || e)); } } },
-    touch() { stale = true; movedAt = performance.now(); plain(); }, // something in the room changed
+    resize() { if (now !== 'light') { try { fit(); stale = dirty = true; movedAt = performance.now(); } catch (e) { fail(String(e.message || e)); } } },
+    touch() { stale = dirty = true; movedAt = performance.now(); }, // something in the room changed
     // Before the picture is drawn.
     before(cam) {
       calls = 0; if (now === 'light') return;
@@ -325,10 +418,10 @@ export function createQuality(host) {
       if (!last.equals(cam.matrixWorld) || !lastView.equals(cam.projectionMatrix)) { last.copy(cam.matrixWorld); lastView.copy(cam.projectionMatrix); this.touch(); }
       sharpen(true);
       if (now !== 'high') return;
-      if (shown) { kit.glass.uniforms.show.value = Math.min(1, kit.glass.uniforms.show.value + 0.08); return; }
-      if (t - movedAt < STILL || kit.looked === movedAt) return;
-      kit.looked = movedAt;
-      try { scene.updateMatrixWorld(); aside(() => { mirrors ||= planesOf(); const ground = scene.background; const p = choose(cam); if (p) reflect(cam, p, ground); }); } catch (e) { console.warn('shape-quality:', e); fail(String(e.message || e)); }
+      try {
+        if (work) { const end = performance.now() + SPARE; while (work && performance.now() < end) if (work.next().done) work = null; }
+        scene.updateMatrixWorld(); aside(() => mirror(cam, t));
+      } catch (e) { console.warn('shape-quality:', e); fail(String(e.message || e)); }
     },
     // After it: the shades are laid over it.
     after(cam) {
@@ -337,6 +430,6 @@ export function createQuality(host) {
       try { aside(() => { if (stale) { drawShades(cam); stale = false; } renderer.autoClear = false; kit.lay.uniforms.shades.value = kit.targets.a.texture; cover(kit.lay, null); }); renderer.info.render.calls = calls; } catch (e) { console.warn('shape-quality:', e); fail(String(e.message || e)); }
     },
     slow: SLOW,
-    state: () => ({ mode, now, glass: shown && { normal: shown.normal.toArray(), at: shown.at, area: shown.area, show: kit.glass.uniforms.show.value }, targets: kit ? Object.keys(kit.targets).length : 0, fine: fine.size, sharp: sharp.size, ratio: renderer.getPixelRatio() }),
+    state: () => ({ mode, now, glass: shown && { normal: shown.normal.toArray(), at: shown.at, area: shown.area, show: ease(show), clear: ease(clear), from: shown.from }, targets: kit ? Object.keys(kit.targets).length : 0, fine: fine.size, sharp: sharp.size, round: work ? null : [...meshes()].filter((o) => o.isMesh && o.geometry.attributes.round4).length, glide, ratio: renderer.getPixelRatio() }),
   };
 }

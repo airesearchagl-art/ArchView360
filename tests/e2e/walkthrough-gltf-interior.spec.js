@@ -311,27 +311,41 @@ test('quality: light to begin with; the finer ones only for someone who walks, a
   expect(errors).toEqual([]);
 });
 
-test('quality: high: the glass reflects when one stands still, and stops on the way', async ({ page }) => {
+test('quality: high: the glass reflects, soft on the way and clear when one stands still', async ({ page }) => {
   const errors = await openRoom(page);
+  const clear = async () => { const { glass } = await quality(page); return [glass?.show, glass?.clear]; };
   await button(page, '中を歩く').click();
   await button(page, '高精細').click();
-  await expect.poll(async () => (await quality(page)).glass?.show, { timeout: 30000 }).toBe(1);
+  await expect.poll(clear, { timeout: 40000 }).toEqual([1, 1]);
   const { glass } = await quality(page);
   expect(Math.abs(glass.normal[0])).toBeCloseTo(1, 5);
   expect(Math.abs(glass.at)).toBeCloseTo(5.2, 3);
   await page.keyboard.down('KeyS');
-  await expect.poll(async () => (await quality(page)).glass, { timeout: 15000 }).toBe(null);
+  await expect.poll(async () => [...await clear(), (await quality(page)).glass?.from], { timeout: 20000 }).toEqual([1, 0, 'glance']); // still there, but soft
   await page.keyboard.up('KeyS');
-  await expect.poll(async () => (await quality(page)).glass?.show, { timeout: 30000 }).toBe(1);
+  await expect.poll(clear, { timeout: 40000 }).toEqual([1, 1]);
   expect(errors).toEqual([]);
 });
 
 test('quality: high: frosted glass shows no picture of the room', async ({ page }) => {
-  await openRoom(page, { options: { glass: 0.9 } });
+  for (const [options, there] of [[{ glass: 0.9 }, false], [{ matt: 0.9 }, false], [{ matt: 0.1 }, true]]) { // matt: said by a picture
+    await openRoom(page, { options });
+    await button(page, '中を歩く').click();
+    await button(page, '高精細').click();
+    await page.evaluate(() => new Promise((done) => { const t = performance.now(); let n = 0; const f = () => (++n > 8 && performance.now() - t > 1500 ? done() : requestAnimationFrame(f)); f(); }));
+    if (there) await expect.poll(async () => !!(await quality(page)).glass, { timeout: 20000 }).toBe(true); else expect(await quality(page)).toMatchObject({ now: 'high', glass: null });
+  }
+});
+
+test('quality: high: what is round is lit as round, everything else and every other way as the glb says', async ({ page }) => {
+  await openRoom(page);
   await button(page, '中を歩く').click();
+  const before = await page.evaluate(() => JSON.stringify([window.__gw.review.members().map((m) => m.bbox_mm), window.__gw.triangles]));
   await button(page, '高精細').click();
-  await page.evaluate(() => new Promise((done) => { const t = performance.now(); let n = 0; const f = () => (++n > 4 && performance.now() - t > 1000 ? done() : requestAnimationFrame(f)); f(); }));
-  expect(await quality(page)).toMatchObject({ now: 'high', glass: null });
+  await expect.poll(async () => (await quality(page)).round, { timeout: 30000 }).toBe(6); // the six balls, not the walls, the table, the sofa
+  expect(await page.evaluate(() => JSON.stringify([window.__gw.review.members().map((m) => m.bbox_mm), window.__gw.triangles]))).toBe(before);
+  await button(page, '軽量').click();
+  await expect.poll(async () => (await quality(page)).round).toBe(0);
 });
 
 test('quality: no more is held after going through the modes and opening the file again', async ({ page }) => {

@@ -750,7 +750,7 @@ export function createShapeReview(host) {
   // How fine the room is drawn for someone who walks.
   function qualityRows() {
     if (!quality) return [];
-    const what = { light: 'これまでと同じ描き方です。', standard: 'つやと、家具の下や壁ぎわの陰を足します。', high: '「標準」に加え、立ち止まるとガラスに部屋が映ります。' };
+    const what = { light: 'これまでと同じ描き方です。', standard: 'つやと、家具の下や壁ぎわの陰を足します。', high: '「標準」に加え、丸いものを滑らかにし、ガラスに部屋を映します。映り込みは、動いている間はぼけ、止まると鮮明になります。' };
     return [el('h2', {}, '画質（中を歩く時）'),
       el('div', { className: 'sr-row', role: 'group', 'aria-label': '画質' }, ...MODES.map(([m, label]) => el('button', { type: 'button', 'data-k': `quality-${m}`, 'aria-pressed': String(quality.mode === m), title: what[m], on: { click: () => { quality.choose(m); refresh(); } } }, label))),
       el('div', { className: 'sr-num' }, `${what[quality.mode]}${quality.mode !== 'light' && !inHand() ? '外から見る時・断面・VRでは「軽量」で描きます。' : ''}`)];
