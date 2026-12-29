@@ -225,12 +225,14 @@ test('shutters above each other without curtains: a copy goes with the frame it 
 // ---- to a floor that is pointed at
 const pose = (page) => page.evaluate(() => { const p = window.__gw.pose(); return [p.x, p.y, p.z].map((v) => Math.round(v * 100) / 100); });
 const picked = (page) => page.evaluate(() => window.__gw.review.state().selected);
-const onScreen = (page, at) => page.evaluate((p) => { const c = window.__gw.review.camera(); c.updateMatrixWorld(); const v = new c.position.constructor(...p).project(c); return [((v.x + 1) / 2) * window.innerWidth, ((1 - v.y) / 2) * window.innerHeight]; }, at);
+const onScreen = (page, at) => page.evaluate((p) => { const c = window.__gw.review.camera(); c.updateWorldMatrix(true, true); const v = new c.position.constructor(...p).project(c); return [((v.x + 1) / 2) * window.innerWidth, ((1 - v.y) / 2) * window.innerHeight]; }, at);
+const tilt = (page, x) => page.evaluate((v) => { window.__gw.review.camera().rotation.x = v; }, x); // a floor two metres ahead is below the window of someone who looks straight on
 const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 
 test('one click of the right button goes to the floor it points at; the left one only picks', async ({ page }) => {
   const errors = await open(page, { places: { '1F': [3, 0, -1] } });
   await button(page, '中を歩く').click();
+  await tilt(page, -0.6);
   const spot = await onScreen(page, [3, 0, -3]);
   await page.mouse.dblclick(...spot); // picks (twice), stays
   expect(await pose(page)).toEqual([3, 0, -1]);
@@ -242,7 +244,8 @@ test('one click of the right button goes to the floor it points at; the left one
   await page.mouse.click(...again, { button: 'right' });
   await expect.poll(async () => near(await pose(page), [3, 0, -3]), { timeout: 5000 }).toBeLessThan(0.1);
   expect(await picked(page)).toEqual(was); // what was picked stays picked
-  await page.mouse.click(await page.evaluate(() => window.innerWidth / 2), 90, { button: 'right' }); // not a floor
+  await tilt(page, 0);
+  await page.mouse.click(await page.evaluate(() => window.innerWidth / 2), 150, { button: 'right' }); // not a floor
   await expect(page.locator('#gw-msg')).toContainText('床を右クリック');
   expect(near(await pose(page), [3, 0, -3])).toBeLessThan(0.1);
   expect(await page.evaluate(() => { const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true }); document.getElementById('gw-canvas').dispatchEvent(e); return e.defaultPrevented; })).toBe(true);
@@ -266,6 +269,7 @@ test('a click goes through what is switched off to the floor behind it', async (
 test('two quick taps go there too, and leave nothing picked', async ({ page }) => {
   await open(page, { places: { '1F': [3, 0, -1] } });
   await button(page, '中を歩く').click();
+  await tilt(page, -0.6);
   const spot = await onScreen(page, [3, 0, -3]);
   const tap = (times) => page.evaluate(([x, y, n]) => {
     const c = document.getElementById('gw-canvas'); c.setPointerCapture = () => {}; // made here, not by a finger
