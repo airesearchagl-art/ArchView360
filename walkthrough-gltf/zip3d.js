@@ -1,4 +1,4 @@
-// ArchView360 — 3D model ZIPs (spec: docs/3d-model-zip.md, format "archview360-3d/1")
+// ArchView360 — 3D model ZIPs (spec: docs/3d-model-zip.html, format "archview360-3d/1")
 //
 // One file for both pages: the panorama page loads it as a classic script
 // (<script src="walkthrough-gltf/zip3d.js">), the 3D viewer imports it as a
@@ -21,8 +21,10 @@
   const MAX_JSON = 50 * 1024 * 1024;
   const MAX_SETS = 100;
   const MAX_FILES = 64;
+  const MAX_SET_INFLATED = 2 * 1024 * 1024 * 1024; // all compressed glbs of one set, once inflated
 
   class ZipError extends Error {}
+  class JsonError extends ZipError {} // the JSON itself is not valid (as opposed to too big, or unreadable here)
 
   function decodeName(bytes, utf8Flag) {
     if (utf8Flag) return new TextDecoder('utf-8').decode(bytes);
@@ -72,7 +74,7 @@
   // One entry as a Blob: a slice when stored, inflated when compressed.
   async function entryBlob(file, e, cap = MAX_GLB) {
     if (e.flags & 1) throw new ZipError('パスワード付き（暗号化された）ZIPは開けません');
-    if (e.usize > cap) throw new ZipError(`大きすぎます（${Math.round(e.usize / 1048576)} MB）`);
+    if (e.usize > cap || (e.method === 0 && e.csize > cap)) throw new ZipError(`大きすぎます（${Math.round(Math.max(e.usize, e.csize) / 1048576)} MB）`);
     const h = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
     if (h.byteLength < 30 || h.getUint32(0, true) !== 0x04034b50) throw new ZipError('ZIPの中身が壊れています');
     const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
@@ -116,14 +118,14 @@
     const byPath = new Map(all.map((e) => [rel(e), e]));
     const title = clean(stem(zipName || zipFile.name || '3Dモデル')) || '3Dモデル';
     const result = { kind: 'none', name: title, sets: [], missing: [], dir, notes: [] };
-    const readJson = async (e) => JSON.parse(await (await entryBlob(zipFile, e, MAX_JSON)).text());
+    const readJson = async (e) => { const text = await (await entryBlob(zipFile, e, MAX_JSON)).text(); try { return JSON.parse(text); } catch { throw new JsonError('形が正しくありません'); } };
 
     // project.json: a panorama project (with scenes) is opened by the panorama page as before;
     // its 3D model sets (models/<id>/) are listed too, so the 3D viewer can walk them.
     const projEntry = all.find((e) => /(^|\/)project\.json$/i.test(e.name));
     if (projEntry) {
       let proj;
-      try { proj = await readJson(projEntry); } catch (err) { throw new ZipError(`project.jsonを読めませんでした（${err instanceof ZipError ? err.message : '形が正しくありません'}）`); }
+      try { proj = await readJson(projEntry); } catch (err) { throw new (err instanceof JsonError ? JsonError : ZipError)(`project.jsonを読めませんでした（${err instanceof ZipError ? err.message : '読めません'}）`); }
       result.project = proj;
       if (Array.isArray(proj && proj.models)) {
         for (const md of proj.models.slice(0, MAX_SETS)) {
@@ -140,6 +142,15 @@
       if (Array.isArray(proj && proj.scenes) && proj.scenes.length > 0) { result.kind = 'project'; return result; }
       if (result.sets.length) { result.kind = 'models'; return result; }
       result.missing = [];
+    }
+
+    // Older project ZIPs may name their JSON otherwise (the panorama page takes any .json): one with scenes is a project.
+    if (!projEntry) {
+      for (const e of all.filter((x) => /\.json$/i.test(x.name) && base(x.name) !== MANIFEST).slice(0, 5)) {
+        let data = null;
+        try { data = await readJson(e); } catch { data = null; }
+        if (data && Array.isArray(data.scenes) && data.scenes.length > 0) { result.kind = 'project'; result.project = data; return result; }
+      }
     }
 
     // archview360.json
@@ -194,7 +205,12 @@
     const files = [];
     const failed = [];
     const used = new Set();
+    let inflated = 0;
     for (const it of set.entries) {
+      if (it.entry.method !== 0) {
+        inflated += it.entry.usize;
+        if (inflated > MAX_SET_INFLATED) { failed.push(`${it.name}（圧縮して入れたファイルの合計が大きすぎます）`); continue; }
+      }
       try {
         const blob = await entryBlob(zipFile, it.entry, MAX_GLB);
         let name = it.name;
@@ -259,7 +275,11 @@
   // sets: [{ name, mode, files: [{ file, label? }] }] -> Blob of a 3D model ZIP
   async function makeZip({ name, sets }, onProgress) {
     const items = []; const manifest = { format: FORMAT, name: clean(name || '3Dモデル'), sets: [] };
-    const folderOf = (s, i) => (sets.length > 1 ? `${clean(s.name || `set${i + 1}`, 60).replace(/[\\/:*?"<>|]/g, '_') || `set${i + 1}`}/` : '');
+    const folderOf = (s, i) => {
+      if (sets.length < 2) return '';
+      const f = clean(s.name || '', 60).replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+$/, '');
+      return `${f || `set${i + 1}`}/`;
+    };
     const usedFolders = new Set();
     sets.forEach((s, i) => {
       let folder = folderOf(s, i);
@@ -268,7 +288,7 @@
       const files = [];
       const usedNames = new Set();
       for (const f of s.files) {
-        let fn = base(f.file.name).replace(/[\\/:*?"<>|]/g, '_');
+        let fn = base(f.file.name).replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+$/, '_.glb');
         while (usedNames.has(fn)) fn = fn.replace(/\.glb$/i, '_.glb');
         usedNames.add(fn);
         items.push({ path: folder + fn, blob: f.file });
@@ -280,5 +300,5 @@
     return storeZip(items, onProgress);
   }
 
-  globalThis.AV360Zip3D = Object.freeze({ FORMAT, MANIFEST, ZipError, readDirectory, entryBlob, inspect, setFiles, makeZip, storeZip, crc32, canInflate });
+  globalThis.AV360Zip3D = Object.freeze({ FORMAT, MANIFEST, ZipError, JsonError, readDirectory, entryBlob, inspect, setFiles, makeZip, storeZip, crc32, canInflate });
 })();

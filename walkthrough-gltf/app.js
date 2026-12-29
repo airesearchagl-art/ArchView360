@@ -623,10 +623,14 @@ let reading = Promise.resolve(); // files picked one after the other are taken i
 let modelTitle = ''; // the set's name (a ZIP, the panorama page), for 「ZIPで保存」
 function showTitle(name) {
   modelTitle = name || '';
-  if (ui.title) ui.title.textContent = modelTitle ? `3Dモデル：${modelTitle}` : '3Dモデルビューア';
+  if (ui.title && !window.SHC_PACKAGE) ui.title.textContent = modelTitle ? `3Dモデル：${modelTitle}` : '3Dモデルビューア';
 }
+// The page's HTML keeps its old title words, which skp-html-converter's offline build
+// replaces with its own; on this site the bar says 3Dモデルビューア.
+showTitle('');
+const failedReading = (err) => { debug.loading = false; debug.error = String(err && err.message || err); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); };
 
-// A ZIP of 3D models (zip3d.js, docs/3d-model-zip.md). One set opens at once;
+// A ZIP of 3D models (zip3d.js, docs/3d-model-zip.html). One set opens at once;
 // several are listed to choose from. A panorama project ZIP opens its 3D sets.
 function openZip(zip) {
   debug.zip = { name: zip.name, loading: true };
@@ -645,7 +649,7 @@ function openZip(zip) {
     if (notes.length) showMessage(notes.join(' '), true, 8000);
     if (info.sets.length === 1) await openZipSet(zip, info.sets[0]);
     else chooseSet(zip, info);
-  });
+  }).catch(failedReading);
 }
 async function openZipSet(zip, set) {
   hideSets();
@@ -667,10 +671,12 @@ function chooseSet(zip, info) {
   const list = info.sets.map((x, i) => {
     const b = document.createElement('button'); b.type = 'button'; b.dataset.set = String(i);
     b.textContent = `🚶 ${x.name}（${x.entries.length} ファイル）`;
-    b.addEventListener('click', () => { reading = reading.then(() => openZipSet(zip, x)); });
+    b.addEventListener('click', () => { reading = reading.then(() => openZipSet(zip, x)).catch(failedReading); });
     return b;
   });
-  setsEl.replaceChildren(h, ...list);
+  const close = document.createElement('button'); close.type = 'button'; close.className = 'gw-sets-close'; close.textContent = '閉じる';
+  close.addEventListener('click', () => { hideSets(); if (!floors.length) ui.drop.classList.remove('gw-hidden'); });
+  setsEl.replaceChildren(h, ...list, close);
   setsEl.hidden = false; ui.drop.classList.add('gw-hidden');
   list[0].focus();
 }
@@ -679,6 +685,7 @@ function setFiles(fileList) {
   const all = [...(fileList || [])];
   const zip = all.find((f) => /\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed');
   if (zip) { openZip(zip); return; }
+  if (all.some((f) => /\.glb$/i.test(f.name))) { hideSets(); showTitle(''); } // loose glbs: no set name of a ZIP
   setGlbs(all);
 }
 function setGlbs(fileList) {
@@ -798,7 +805,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     if (shape && floors.length > 1) await weighFloors();
     if (shape) review.attach(shape, gltf.scene, switching?.label); else review.leave();
     ui.reset.disabled = false; ui.saveStart.disabled = false;
-    if (ui.saveZip) ui.saveZip.hidden = false;
+    if (ui.saveZip) ui.saveZip.hidden = !canSaveZip();
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
     else if (note) showMessage(`読み込みました: ${what}${note}`, true, 8000);
@@ -810,6 +817,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     debug.error = String(err && err.message || err);
     ui.drop.classList.remove('gw-hidden');
     ui.reset.disabled = true; ui.saveStart.disabled = true;
+    if (ui.saveZip) ui.saveZip.hidden = true;
     showMessage(`読み込めませんでした: ${debug.error}${blockedNote()}`, true, 0);
     return false;
   }
@@ -827,11 +835,16 @@ window.addEventListener('drop', (e) => {
   setFiles(e.dataTransfer?.files);
 });
 
-// 「ZIPで保存」: the glbs open now, as a 3D model ZIP (docs/3d-model-zip.md), made
+// 「ZIPで保存」: the glbs open now, as a 3D model ZIP (docs/3d-model-zip.html), made
 // here in the browser: the files stay in the ZIP as they are (stored, no copy).
+// Only files opened here can be saved (not the offline package's, not ?src=).
+function canSaveZip() {
+  if (window.SHC_PACKAGE || !Zip3D || !floors.length) return false;
+  return floors.every((f) => { const o = f.from || f; return !!(o.file && typeof o.file.name === 'string' && typeof o.file.slice === 'function'); });
+}
 async function saveZip() {
+  if (!canSaveZip()) return;
   const originals = [...new Set(floors.map((f) => f.from || f))];
-  if (!originals.length || !Zip3D) return;
   const floorInName = (n) => /(?:^|[^A-Za-z0-9])B?\d{1,3}F(?![A-Za-z0-9])/i.test(n.replace(/\.glb$/i, ''));
   const name = modelTitle || (originals[0].file.name.replace(/\.glb$/i, '').replace(/[_\- ]?B?\d{1,3}F$/i, '') || '3Dモデル');
   const files = originals.map((f) => ({ file: f.file, label: !floorInName(f.file.name) && !f.id && originals.length > 1 ? f.label : undefined }));

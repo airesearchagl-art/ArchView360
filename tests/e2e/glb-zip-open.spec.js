@@ -67,7 +67,7 @@ test('3D viewer: a dropped/picked ZIP opens its floors; 「ZIPで保存」 saves
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#gw-save-zip').click()]);
   expect(download.suggestedFilename()).toBe('建物.zip');
   const buf = fs.readFileSync(await download.path());
-  const z = await JSZip.loadAsync(buf);
+  const z = await JSZip.loadAsync(buf, { checkCRC32: true });
   expect(Object.keys(z.files).sort()).toEqual(['archview360.json', 'b_1F.glb', 'b_2F.glb']);
   expect(JSON.parse(await z.file('archview360.json').async('string')).format).toBe('archview360-3d/1');
   expect(Buffer.from(await z.file('b_1F.glb').async('nodebuffer')).equals(glb('shape_1F.glb'))).toBe(true);
@@ -75,6 +75,44 @@ test('3D viewer: a dropped/picked ZIP opens its floors; 「ZIPで保存」 saves
   await page.setInputFiles('#gw-input', asFile('建物.zip', buf));
   await loaded(page);
   expect(await page.evaluate(() => window.__gw.floors.map((f) => f.label))).toEqual(['1F', '2F']);
+});
+
+test('top page: a panorama project ZIP with 3D models opens as before, and points at 「歩いて見る」', async ({ page }) => {
+  await gotoApp(page);
+  const proj = { scenes: [{ id: 's1', name: '架空シーン', fileName: 'fixture-a.png' }], models: [{ id: 'm1', name: '架空の建物', mode: 'shape', files: [{ fileName: 'shape_1F.glb', size: glb('shape_1F.glb').length }] }] };
+  await page.setInputFiles('#file-input', asFile('p.zip', await zipOf({ 'project.json': JSON.stringify(proj), 'panoramas/fixture-a.png': fs.readFileSync(FX('fixture-a.png')), 'models/m1/shape_1F.glb': glb('shape_1F.glb') })));
+  await expect(page.locator('#viewer-layout')).toBeVisible();
+  await expect(page.locator('#model-list-el .model-item')).toHaveCount(1);
+  await expect(page.locator('#glb-open-modal')).toBeHidden();
+  await expect(page.locator('#toast')).toContainText('歩いて見る');
+  await expect(page.locator('#walk-btn')).toHaveClass(/walk-btn-hint/);
+});
+
+test('top page: a project.json that is not valid JSON is said at once', async ({ page }) => {
+  await gotoApp(page);
+  await page.setInputFiles('#file-input', asFile('j.zip', await zipOf({ 'project.json': '{ broken', 'models/m1/a.glb': glb('shape_1F.glb') })));
+  await expect(page.locator('#global-error')).toContainText('project.jsonを読めませんでした');
+});
+
+test('3D viewer: a ZIP with two sets asks which one; 「閉じる」 leaves it', async ({ page }) => {
+  await page.goto('/walkthrough-gltf.html');
+  await ready(page);
+  const man = { format: 'archview360-3d/1', name: '架空の案件', sets: [{ name: '形状', mode: 'shape', files: [{ path: 's/shape_1F.glb' }] }, { name: '焼き込み', mode: 'baked', files: [{ path: 'b/tiny-room.glb' }] }] };
+  const buf = await zipOf({ 'archview360.json': JSON.stringify(man), 's/shape_1F.glb': glb('shape_1F.glb'), 'b/tiny-room.glb': glb('tiny-room.glb') });
+  await page.setInputFiles('#gw-input', asFile('c.zip', buf));
+  await expect(page.locator('#gw-sets button')).toHaveCount(3);
+  await page.locator('#gw-sets .gw-sets-close').click();
+  await expect(page.locator('#gw-sets')).toBeHidden();
+  await page.setInputFiles('#gw-input', asFile('c.zip', buf));
+  await page.locator('#gw-sets button', { hasText: '焼き込み' }).click();
+  await loaded(page);
+  expect(await page.evaluate(() => [window.__gw.kind, document.getElementById('gw-title').textContent])).toEqual(['baked', '3Dモデル：焼き込み']);
+});
+
+test('3D viewer: 「ZIPで保存」 is not offered for a model it did not open from files (?src=)', async ({ page }) => {
+  await page.goto('/walkthrough-gltf.html?src=tests/fixtures/tiny-room.glb');
+  await ready(page); await loaded(page);
+  await expect(page.locator('#gw-save-zip')).toBeHidden();
 });
 
 for (const width of [1440, 720, 390]) {

@@ -41,7 +41,7 @@
     <p>3Dビューアで何階分かのGLBを開き、上の「ZIPで保存」を押すと、いま開いているGLBをまとめたZIPができます。開き方（自動・形状確認・焼き込み）も一緒に入ります。この端末のブラウザの中で作り、どこにも送りません。</p>
 
     <h3>SketchUpから（変換ツール）</h3>
-    <p>SketchUpの変換ツール（skp-html-converter）は、ArchView360で開けるZIPを書き出します。各階のGLBが組ごとのフォルダに入り、<code>archview360.json</code> が添えられます。</p>
+    <p>SketchUpの変換ツール（skp-html-converter）は、この形のZIPを書き出せるように作業中です。各階のGLBを組ごとのフォルダに入れ、<code>archview360.json</code> を添える形になります。それまでは、書き出したGLBを3Dビューアで開いて「ZIPで保存」を使えます。</p>
 
     <h3>AIで作ったモデルから</h3>
     <ol>
@@ -79,12 +79,12 @@
         <tr><td><code>sets[].name</code></td><td>組の名前</td></tr>
         <tr><td><code>sets[].mode</code></td><td><code>auto</code>（自動）・<code>shape</code>（形状確認）・<code>baked</code>（焼き込みを歩く）。省くと <code>auto</code></td></tr>
         <tr><td><code>sets[].files[].path</code></td><td>ZIPの中の場所（<code>/</code> 区切り）</td></tr>
-        <tr><td><code>sets[].files[].label</code></td><td>階の名前（任意）。GLBの中に階の情報が無いときだけ使います。<code>1F</code>・<code>B1F</code> の形は階の順、ほかの名前は書いた順に並びます</td></tr>
+        <tr><td><code>sets[].files[].label</code></td><td>階の名前（任意）。GLBの中にもファイル名にも階が無いときだけ使います。<code>1F</code>・<code>B1F</code> の形は階の順、ほかの名前は書いた順に並びます</td></tr>
       </tbody>
     </table>
     <h3>そのほか</h3>
     <ul>
-      <li>GLBは<strong>圧縮せずに（無圧縮で）入れる</strong>のがおすすめです。その階のGLBだけを切り出して読むので、Quest 3でも記憶を使いすぎません。圧縮して入れたGLBも開けます。</li>
+      <li>GLBは<strong>圧縮せずに（無圧縮で）入れる</strong>のがおすすめです。その階のGLBだけを切り出して読むので、Quest 3でもメモリを使いすぎません。圧縮して入れたGLBも開けますが、開くときにその組の分をまとめて展開するので、メモリと時間を使います（その組の合計2 GBまで）。</li>
       <li>ファイル名は日本語でかまいません（UTF-8で書く）。古いWindowsのShift_JISの名前も読みますが、文字化けすることがあります。</li>
       <li>1つのGLBは300 MBまで、ZIP全体の目安は2 GBまでです。パスワード付き・分割・4 GBを超える形（ZIP64）のZIPは開けません。</li>
       <li><code>project.json</code> にシーンがあるZIPは、パノラマの案件として開きます（<a href="/docs/project-json.html">プロジェクトJSON / プロジェクトZIP</a>）。シーンが無く <code>models</code> だけのZIPは、3DモデルのZIPとして開きます。</li>
