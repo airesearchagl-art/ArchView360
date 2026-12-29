@@ -441,7 +441,7 @@ async function addOtherFloors(shown, labels) {
   for (const f of floors) {
     if (f === shown || !labels.has(f.label)) continue;
     const buf = await readFloor(f);
-    if (kindOf(buf) === 'standard') {
+    if (kindOf(buf, f) === 'standard') {
       const { info, root } = await (await readPlain(f, buf)).build();
       model.add(root); review.addPart(info, root, f.label);
       continue;
@@ -458,7 +458,7 @@ const readFloor = async (f) => f.buffer || (f.load ? f.load() : f.file.arrayBuff
 // review asks before it shows many of them together. Not used by the baked mode.
 async function weighFloors() {
   for (const f of floors) {
-    if (f.triangles !== undefined || !f.file) continue;
+    if (f.triangles !== undefined || f.facts || !f.file) continue; // f.facts: its head was read already
     try { f.triangles = placedTriangles(await peekFile(f.file)); } catch { /* a broken file: said when it is opened */ }
   }
 }
@@ -467,11 +467,12 @@ const parseGlb = (buf) => new Promise((resolve, reject) => gltfLoader.parse(buf,
 // ---------------------------------------------------------------- plain glb (no baked light, no mark)
 // How a file is opened: 'shape' (marked), 'standard' (plain, also in the shape
 // review) or 'baked' (the walkthrough).
-function kindOf(buf) {
-  const json = peek(buf);
-  if (!json || ui.mode.value === 'baked') return 'baked';
-  if (isMarked(json)) return 'shape';
-  return ui.mode.value === 'shape' || isSketchUp(json) ? 'standard' : 'baked';
+// f.facts, when its head was read with the floor's name, saves reading the JSON again.
+function kindOf(buf, f) {
+  const facts = f?.facts || (() => { const json = peek(buf); return json && { marked: isMarked(json), sketchUp: isSketchUp(json) }; })();
+  if (!facts || ui.mode.value === 'baked') return 'baked';
+  if (facts.marked) return 'shape';
+  return ui.mode.value === 'shape' || facts.sketchUp ? 'standard' : 'baked';
 }
 let grouping = null;       // the way of grouping chosen in the panel, for the other floors of these files
 async function readPlain(f, buf, whole = false) {
@@ -577,9 +578,23 @@ function floorInfo(name) {
 
 // What a marked glb says goes before its file name: the name may be anything, and the scenes
 // know a floor by that ID. Any other file: from the name, as before.
-function describeFloor(name, json) {
+// It also keeps what the head of the file says, so that it is read once (a SketchUp
+// glb's JSON can be most of the file): what kind of glb it is, its triangles, and
+// its size once meshopt-compressed data is unpacked.
+function describeFloor(name, json, size = 0) {
   const byName = floorInfo(name); const own = floorOf(json);
-  return { ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }) };
+  return {
+    ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }),
+    ...(json && { facts: { marked: isMarked(json), sketchUp: isSketchUp(json) }, triangles: placedTriangles(json), unpacked: unpackedBytes(json, size) }),
+  };
+}
+// The bytes a glb takes once read: meshopt (EXT_/KHR_meshopt_compression) keeps the
+// unpacked data in a fallback buffer of its own length, and its packed views go.
+function unpackedBytes(json, size) {
+  const ext = (o) => o?.extensions?.EXT_meshopt_compression || o?.extensions?.KHR_meshopt_compression;
+  const packed = (json.bufferViews || []).reduce((n, v) => n + (ext(v) && Number.isFinite(ext(v).byteLength) ? ext(v).byteLength : 0), 0);
+  const unpacked = (json.buffers || []).reduce((n, b) => n + (ext(b)?.fallback && Number.isFinite(b.byteLength) ? b.byteLength : 0), 0);
+  return unpacked ? Math.max(size, size - packed + unpacked) : size;
 }
 
 function sortFloors(list) {
@@ -697,7 +712,7 @@ function setGlbs(fileList) {
     return;
   }
   debug.loading = true; debug.loaded = false; debug.error = null;
-  const describe = async (f) => ({ ...describeFloor(f.name, await peekFile(f).catch(() => null)), name: f.name, size: f.size, file: f }); // a broken file: said when it is opened
+  const describe = async (f) => ({ ...describeFloor(f.name, await peekFile(f).catch(() => null), f.size), name: f.name, size: f.size, file: f }); // a broken file: said when it is opened
   reading = reading.then(async () => setFloorFiles(await Promise.all(glbs.map(describe))))
     .catch((err) => { debug.loading = false; debug.error = String(err && err.message || err); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 }
@@ -778,7 +793,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
   disposeModel();
   const blockedNote = () => (blockedUris.length ? `（glb の中の外部参照 ${blockedUris.length} 件は読み込んでいません）` : '');
   try {
-    let kind = buf ? kindOf(buf) : 'standard'; let std = switching.std; let note = '';
+    let kind = buf ? kindOf(buf, switching) : 'standard'; let std = switching.std; let note = '';
     if (kind === 'standard' && !std) {
       const whole = floors.length === 1 && switching.order === null;
       try { std = await readPlain(switching, buf, whole); } catch (e) {
@@ -882,7 +897,7 @@ if (ui.saveZip) ui.saveZip.addEventListener('click', saveZip);
     return r.arrayBuffer().then((b) => {
       let name = url.pathname.split('/').pop();
       try { name = decodeURIComponent(name); } catch { /* keep it encoded */ }
-      setFloorFiles([{ ...describeFloor(name, peek(b)), name, size: b.byteLength, buffer: b }]);
+      setFloorFiles([{ ...describeFloor(name, peek(b), b.byteLength), name, size: b.byteLength, buffer: b }]);
     });
   }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 })();
