@@ -81,6 +81,26 @@ test('file picker loads a local glb and W walks forward', async ({ page }) => {
   expect(after.z).toBeLessThan(before.z);
 });
 
+test('one click of the right button, or two of the left, goes to that floor', async ({ page }) => {
+  await open(page);
+  await page.setInputFiles('#gw-input', FIXTURE);
+  const p = (await waitLoaded(page)).pose;
+  const go = async (dz, ...click) => { // a spot of the floor on the screen, dz metres ahead of the start
+    await page.locator('#gw-reset').click();
+    const [spot, floor] = await page.evaluate(([q, d]) => {
+      const x = q.x - Math.sin(q.yaw) * d; const z = q.z - Math.cos(q.yaw) * d; const w = window.innerWidth; const h = window.innerHeight; const f = Math.tan(Math.PI * 35 / 180);
+      return [[w / 2, h / 2 + (1.5 / d / f) * (h / 2)], [x, z]];
+    }, [p, dz]);
+    await page.mouse[click[0]](...spot, click[1]);
+    return floor;
+  };
+  for (const [dz, ...click] of [[2.4, 'click', { button: 'right' }], [2.6, 'dblclick', {}]]) {
+    await go(dz, ...click);
+    await expect.poll(async () => { const q = await page.evaluate(() => window.__gw.pose()); return Math.hypot(q.x - p.x, q.z - p.z); }, { timeout: 5000 }).toBeGreaterThan(1.5);
+  }
+  expect(await page.evaluate(() => { const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true }); document.getElementById('gw-canvas').dispatchEvent(e); return e.defaultPrevented; })).toBe(true);
+});
+
 test('src outside this site is refused without fetching', async ({ page }) => {
   const requests = [];
   page.on('request', (r) => requests.push(r.url()));
