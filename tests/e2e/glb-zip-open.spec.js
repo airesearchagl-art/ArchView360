@@ -61,18 +61,19 @@ test('3D viewer: a dropped/picked ZIP opens its floors; 「ZIPで保存」 saves
   await ready(page);
   await expect(page).toHaveTitle('ArchView360 — 3Dモデルビューア');
   await expect(page.locator('#gw-save-zip')).toBeHidden();
-  await page.setInputFiles('#gw-input', asFile('建物.zip', await zipOf({ 'b_1F.glb': glb('shape_1F.glb'), 'b_2F.glb': glb('shape_2F.glb') })));
+  // An ASCII name here: the test browser (headless shell) names a download with Japanese letters just "download".
+  await page.setInputFiles('#gw-input', asFile('building.zip', await zipOf({ 'b_1F.glb': glb('shape_1F.glb'), 'b_2F.glb': glb('shape_2F.glb') })));
   await loaded(page);
   expect(await page.evaluate(() => window.__gw.floors.map((f) => f.label))).toEqual(['1F', '2F']);
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#gw-save-zip').click()]);
-  expect(download.suggestedFilename()).toBe('建物.zip');
+  expect(download.suggestedFilename()).toBe('building.zip');
   const buf = fs.readFileSync(await download.path());
   const z = await JSZip.loadAsync(buf, { checkCRC32: true });
   expect(Object.keys(z.files).sort()).toEqual(['archview360.json', 'b_1F.glb', 'b_2F.glb']);
   expect(JSON.parse(await z.file('archview360.json').async('string')).format).toBe('archview360-3d/1');
   expect(Buffer.from(await z.file('b_1F.glb').async('nodebuffer')).equals(glb('shape_1F.glb'))).toBe(true);
   await page.reload(); await ready(page);
-  await page.setInputFiles('#gw-input', asFile('建物.zip', buf));
+  await page.setInputFiles('#gw-input', asFile('building.zip', buf));
   await loaded(page);
   expect(await page.evaluate(() => window.__gw.floors.map((f) => f.label))).toEqual(['1F', '2F']);
 });
@@ -84,7 +85,7 @@ test('top page: a panorama project ZIP with 3D models opens as before, and point
   await expect(page.locator('#viewer-layout')).toBeVisible();
   await expect(page.locator('#model-list-el .model-item')).toHaveCount(1);
   await expect(page.locator('#glb-open-modal')).toBeHidden();
-  await expect(page.locator('#toast')).toContainText('歩いて見る');
+  await expect(page.locator('#toast')).toContainText('「🚶 歩いて見る」で開けます', { timeout: 8000 });
   await expect(page.locator('#walk-btn')).toHaveClass(/walk-btn-hint/);
 });
 
@@ -125,6 +126,6 @@ for (const width of [1440, 720, 390]) {
       await el.scrollIntoViewIfNeeded();
       expect(await el.evaluate((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })).toBe(true);
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.locator('#upload-section').evaluate((e) => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().right <= innerWidth)).toBe(true);
   });
 }

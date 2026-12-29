@@ -9368,6 +9368,8 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     if (newModels.length && restoredModelFiles && walkBtn) {
       walkBtn.classList.add('walk-btn-hint');
       setTimeout(() => walkBtn.classList.remove('walk-btn-hint'), 6000);
+      // said again once the first scene's own hint (ドラッグで自由に見回せます) has had its turn
+      setTimeout(() => showToast('このZIPの3Dモデルは「🚶 歩いて見る」で開けます'), 3000);
     }
     _refreshGlbDialog();
   }
