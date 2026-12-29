@@ -1,0 +1,191 @@
+// Shape review mode of the glTF walkthrough page: what moves or is switched inside a room.
+// Fixture: tests/fixtures/make-interior-glb.mjs, a fictional building, made in memory.
+const { test, expect } = require('@playwright/test');
+
+let lib;
+test.beforeAll(async () => { lib = await import('../fixtures/make-interior-glb.mjs'); });
+
+const settled = (page) => page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
+const files = (levels, options) => levels.map((l) => ({ name: `room_${l}.glb`, mimeType: 'model/gltf-binary', buffer: lib.interiorGlb(l, options) }));
+// places: where to start on a floor, as 「ここを開始位置に」 keeps it: { '1F': [x, y, z] } in the metres of glTF, looking north
+async function open(page, { levels = ['1F'], query = '', places = {}, ...options } = {}) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`/walkthrough-gltf.html${query}`);
+  await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  const list = files(levels, options);
+  await page.evaluate((saved) => { for (const [k, v] of saved) localStorage.setItem(k, v); }, list.flatMap((f, i) => { const p = places[levels[i]]; return p ? [[`gw-start:${f.name}:${f.buffer.length}`, JSON.stringify({ x: p[0], y: p[1], z: p[2], yaw: 0 })]] : []; }));
+  await page.setInputFiles('#gw-input', list);
+  await settled(page);
+  return errors;
+}
+const visible = (page) => page.evaluate(() => window.__gw.review.state().visible.sort().join(' '));
+const button = (page, name) => page.locator('#sr').getByRole('button', { name, exact: true });
+const scene = async (page, name) => { await page.locator('#gw-scenes').getByRole('button', { name, exact: true }).click(); await settled(page); };
+const doors = (page) => page.evaluate(() => window.__gw.review.doors());
+const door = async (page, id, level) => (await doors(page)).doors.find((d) => d.id === id && (!level || d.level === level));
+// every leaf of a door is where it should be, to a tenth of a millimetre
+async function stands(page, id, amount, level) {
+  await expect.poll(async () => (await door(page, id, level)).amount, { timeout: 15000 }).toBe(amount);
+  for (const l of (await door(page, id, level)).leaves) { const long = Math.hypot(...l.by); expect(Math.abs(l.by[1])).toBeLessThan(1e-4); expect(amount ? long : 0).toBeCloseTo(long, 4); }
+}
+
+test('automatic doors: open for someone who comes near, shut behind them', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [3, 0, -1] } });
+  await expect(page.locator('#sr')).toContainText('3か所（うちカードリーダー付き 1');
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 0);
+  await page.keyboard.down('KeyW');
+  await expect.poll(async () => (await door(page, 'd01')).near, { timeout: 15000 }).toBe(true);
+  await page.keyboard.up('KeyW');
+  await stands(page, 'd01', 1);
+  expect((await door(page, 'd01')).leaves.map((l) => Math.round(l.by[0] * 1000)).sort((a, b) => a - b)).toEqual([-850, -850, -850, 850, 850, 850]); // glass, frame and lines of both leaves
+  expect((await door(page, 'd02')).amount).toBe(0);
+  await page.keyboard.down('KeyW');
+  await expect.poll(async () => (await door(page, 'd01')).near, { timeout: 15000 }).toBe(false);
+  await page.keyboard.up('KeyW');
+  await stands(page, 'd01', 0);
+  expect(errors).toEqual([]);
+});
+
+test('automatic doors: open or shut by hand; a parent that turns and stretches; as the scene has them', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [1, 0, -1] } });
+  await button(page, '中を歩く').click();
+  await button(page, '開けたまま').click();
+  await stands(page, 'd02', 1);
+  for (const l of (await door(page, 'd02')).leaves) expect(l.by.map((v) => Math.round(v * 1e4) / 1e4 + 0)).toEqual([0, 0, 0.95]);
+  await button(page, '閉めたまま').click();
+  await stands(page, 'd02', 0);
+  await button(page, '開けたまま').click();
+  await stands(page, 'd01', 1);
+  await button(page, 'シーンの姿').click();
+  expect((await doors(page)).doors.every((d) => d.amount === 0)).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('automatic doors: one door, not two, where the scene shows the open copy', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -1] } });
+  await scene(page, '扉を開いた姿');
+  expect(await visible(page)).toContain('AD-1-left-開');
+  await button(page, '中を歩く').click();
+  expect(await visible(page)).not.toContain('開');
+  expect(await visible(page)).toContain('AD-1-left');
+  await button(page, '全体').click();
+  expect(await visible(page)).toContain('AD-1-left-開');
+});
+
+test('automatic doors: a cut and a hidden category put them back; the marked leaf moves along', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -3.2] } });
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 1);
+  await page.evaluate(() => window.__gw.review.find('AD-1-left'));
+  await expect.poll(() => page.evaluate(() => Math.round(window.__gw.review.boxes()[0].min[0])), { timeout: 5000 }).toBe(1250);
+  const cut = await page.evaluate(() => { window.__gw.review.section(2, 1200); return window.__gw.review.caps()[2].faces.filter((f) => f.id === 'AD-1-left').map((f) => f.box.map(Math.round)); });
+  expect(cut).toEqual([[2100, 3980, 3000, 4020]]);
+  await page.evaluate(() => window.__gw.review.section(2, null));
+  await stands(page, 'd01', 1);
+  await page.evaluate(() => window.__gw.review.set({ hidden: ['自動扉・可動部'] }));
+  await stands(page, 'd01', 0);
+});
+
+test('automatic doors: only those of the floor one stands on, the same ID on two floors', async ({ page }) => {
+  await open(page, { levels: ['1F', '2F'], places: { '1F': [3, 0, -3], '2F': [3, 4, -3] } });
+  await button(page, '全階を表示').click(); await settled(page);
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 1, '1F');
+  expect((await door(page, 'd01', '2F')).amount).toBe(0);
+  await page.locator('#gw-floors button', { hasText: '2F' }).click(); await settled(page);
+  await stands(page, 'd01', 1, '2F');
+});
+
+test('automatic doors: what cannot be moved stands still as a whole and is named', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [3, 0, -3] }, change: (e, { door: d, leaf }) => (d.id === 'd01' && leaf === 'right' && e.autoEntrance ? { ...e, autoEntrance: { ...e.autoEntrance, slide: [1, 0.5, 0] } } : e.door && d.id === 'd02' ? { ...e, door: { ...e.door, v: 2 } } : e) });
+  await expect(page.locator('#sr [data-still]')).toContainText('1か所（指定の形が違う）');
+  await expect(page.locator('#sr [data-still]')).toContainText('1か所（読めない版の指定）');
+  await button(page, '中を歩く').click();
+  expect((await doors(page)).doors.map((d) => d.id)).toEqual([null]);
+  expect(await visible(page)).toContain('AD-1-left');
+  expect(errors).toEqual([]);
+});
+
+test('automatic doors: nothing of it without the data, or when it is switched off', async ({ page }) => {
+  await open(page, { doors: [] });
+  await expect(page.locator('#sr')).not.toContainText('自動ドア');
+  await open(page, { query: '?off=doors', places: { '1F': [3, 0, -3] } });
+  await expect(page.locator('#sr')).not.toContainText('自動ドア');
+  await button(page, '中を歩く').click();
+  expect((await doors(page)).doors).toEqual([]);
+});
+
+test('automatic doors: never in VR', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -3] } });
+  await button(page, '中を歩く').click();
+  await stands(page, 'd01', 1);
+  await page.evaluate(() => { window.__gw.sim.begin(); window.__gw.sim.step(0.1, { head: { position: [0, 1.6, 0] } }); });
+  await stands(page, 'd01', 0);
+  await page.evaluate(() => window.__gw.sim.end());
+  await stands(page, 'd01', 1);
+});
+
+// ---- to a floor that is pointed at
+const pose = (page) => page.evaluate(() => { const p = window.__gw.pose(); return [p.x, p.y, p.z].map((v) => Math.round(v * 100) / 100); });
+const picked = (page) => page.evaluate(() => window.__gw.review.state().selected);
+const onScreen = (page, at) => page.evaluate((p) => { const c = window.__gw.review.camera(); c.updateWorldMatrix(true, true); const v = new c.position.constructor(...p).project(c); return [((v.x + 1) / 2) * window.innerWidth, ((1 - v.y) / 2) * window.innerHeight]; }, at);
+const tilt = (page, x) => page.evaluate((v) => { window.__gw.review.camera().rotation.x = v; }, x); // a floor two metres ahead is below the window of someone who looks straight on
+const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+test('one click of the right button goes to the floor it points at; the left one only picks', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [3, 0, -1] } });
+  await button(page, '中を歩く').click();
+  await tilt(page, -0.6);
+  const spot = await onScreen(page, [3, 0, -3]);
+  await page.mouse.dblclick(...spot); // picks (twice), stays
+  expect(await pose(page)).toEqual([3, 0, -1]);
+  expect(await picked(page)).not.toBe(null);
+  const was = await picked(page);
+  await page.mouse.move(...spot); await page.mouse.down({ button: 'right' }); await page.mouse.move(spot[0] + 40, spot[1], { steps: 4 }); await page.mouse.up({ button: 'right' }); // looks round
+  expect(await pose(page)).toEqual([3, 0, -1]);
+  const again = await onScreen(page, [3, 0, -3]);
+  await page.mouse.click(...again, { button: 'right' });
+  await expect.poll(async () => near(await pose(page), [3, 0, -3]), { timeout: 5000 }).toBeLessThan(0.1);
+  expect(await picked(page)).toEqual(was); // what was picked stays picked
+  await tilt(page, 0);
+  await page.mouse.click(await page.evaluate(() => window.innerWidth / 2), 150, { button: 'right' }); // not a floor
+  await expect(page.locator('#gw-msg')).toContainText('床を右クリック');
+  expect(near(await pose(page), [3, 0, -3])).toBeLessThan(0.1);
+  expect(await page.evaluate(() => { const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true }); document.getElementById('gw-canvas').dispatchEvent(e); return e.defaultPrevented; })).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('a click goes through what is switched off to the floor behind it', async ({ page }) => {
+  await open(page, { places: { '1F': [1.8, 0, -3] } }); // north of the table: 1 to 2.6 m, 1 to 1.8 m, 0.7 m high
+  await button(page, '中を歩く').click();
+  await page.evaluate(() => { window.__gw.review.camera().parent.parent.rotation.y = Math.PI; window.__gw.review.camera().rotation.x = -0.5; });
+  const spot = await onScreen(page, [1.8, 0.7, -1.6]);
+  await page.mouse.click(...spot, { button: 'right' });
+  await expect.poll(async () => (await pose(page))[1], { timeout: 5000 }).toBeCloseTo(0.7, 2); // on the table
+  await page.locator('#gw-reset').click();
+  await page.evaluate(() => { window.__gw.review.set({ hidden: ['家具'] }); window.__gw.review.camera().parent.parent.rotation.y = Math.PI; window.__gw.review.camera().rotation.x = -0.5; });
+  await page.mouse.click(...spot, { button: 'right' });
+  await expect.poll(async () => (await pose(page))[2], { timeout: 5000 }).toBeGreaterThan(-1.5);
+  expect((await pose(page))[1]).toBe(0);
+});
+
+test('two quick taps go there too, and leave nothing picked', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -1] } });
+  await button(page, '中を歩く').click();
+  await tilt(page, -0.6);
+  const spot = await onScreen(page, [3, 0, -3]);
+  const tap = (times) => page.evaluate(([x, y, n]) => {
+    const c = document.getElementById('gw-canvas'); c.setPointerCapture = () => {}; // made here, not by a finger
+    for (let i = 0; i < n; i++) for (const type of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(type, { pointerId: 7, isPrimary: true, pointerType: 'touch', button: 0, clientX: x + i, clientY: y, bubbles: true }));
+  }, [...spot, times]);
+  await tap(1);
+  expect(await pose(page)).toEqual([3, 0, -1]);
+  expect(await picked(page)).not.toBe(null);
+  await page.evaluate(() => window.__gw.review.select(null)); await page.waitForTimeout(500);
+  await tap(2);
+  await expect.poll(async () => near(await pose(page), [3, 0, -3]), { timeout: 5000 }).toBeLessThan(0.1);
+  expect(await picked(page)).toBe(null);
+});

@@ -81,6 +81,23 @@ test('file picker loads a local glb and W walks forward', async ({ page }) => {
   expect(after.z).toBeLessThan(before.z);
 });
 
+test('one click of the right button, or two of the left, goes to that floor', async ({ page }) => {
+  await open(page);
+  await page.setInputFiles('#gw-input', FIXTURE);
+  const p = (await waitLoaded(page)).pose;
+  // The room ends less than two metres ahead, so its floor is only seen by someone who looks down: 0.6 rad, a drag of 150.
+  const spot = (d) => [640, 450 * (1 + Math.tan(Math.atan(1.5 / d) - 0.6) / Math.tan((Math.PI * 35) / 180))]; // the floor d metres ahead, in a window of 1280 x 900
+  const gone = () => page.evaluate((q) => { const n = window.__gw.pose(); return Math.hypot(n.x - q.x, n.z - q.z); }, p);
+  for (const [d, act, options] of [[1.4, 'click', { button: 'right' }], [1.6, 'dblclick', {}]]) {
+    await page.locator('#gw-reset').click();
+    await page.mouse.move(640, 500); await page.mouse.down(); await page.mouse.move(640, 350, { steps: 5 }); await page.mouse.up();
+    expect(await gone()).toBeLessThan(0.01);
+    await page.mouse[act](...spot(d), options);
+    await expect.poll(async () => Math.abs(await gone() - d), { timeout: 5000 }).toBeLessThan(0.05);
+  }
+  expect(await page.evaluate(() => { const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true }); document.getElementById('gw-canvas').dispatchEvent(e); return e.defaultPrevented; })).toBe(true);
+});
+
 test('src outside this site is refused without fetching', async ({ page }) => {
   const requests = [];
   page.on('request', (r) => requests.push(r.url()));
