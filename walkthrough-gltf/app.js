@@ -128,7 +128,7 @@ let floorMeshes = [];      // opaque meshes: floors for raycasts and the floor i
 let floorIndex = null;     // grid of horizontal triangles (see buildFloorIndex)
 let modelKey = null;       // localStorage key for the saved start position
 let startPose = null;      // { x, y, z, yaw }: the eye's x/z, the floor's y, the view's yaw
-const state = { floorY: 0, floorStatus: null, simXr: false };
+const state = { floorY: 0, floorStatus: null, simXr: false, toXr: false }; // toXr: VR was asked for and has not begun yet
 
 function showMessage(text, isError = false, ms = 4000) {
   ui.msg.textContent = text;
@@ -223,7 +223,7 @@ function prepareModel(root, shape = false, json = null) {
 // Again when a scene of the shape review shows other things: nobody stands on what is not drawn.
 function indexFloors() {
   const t0 = performance.now();
-  floorIndex = buildFloorIndex(floorMeshes.filter(review.drawn));
+  floorIndex = buildFloorIndex(floorMeshes.filter(debug.kind === 'shape' ? review.ground : review.drawn));
   debug.floorIndex = floorIndex && { triangles: floorIndex.count, cell: floorIndex.cell, ms: Math.round(performance.now() - t0) };
 }
 
@@ -412,6 +412,7 @@ const review = createShapeReview({
   floors: () => floors,
   message: (t) => showMessage(t),
   xrActive: () => xrActive(),
+  toXr: () => state.toXr,
   // labels: the floors to show together. The current one stays the base if it is among them.
   reload: (labels) => { const f = labels && !(current && labels.has(current.label)) ? floors.find((x) => labels.has(x.label)) : current || floors[0]; current = null; if (f) selectFloor(floors.indexOf(f)); },
   // What the panel offers for a plain glb.
@@ -807,7 +808,7 @@ ui.saveStart.addEventListener('click', () => {
 const keys = new Set();
 const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight']);
 window.addEventListener('keydown', (e) => {
-  if (review.active && (review.orbiting() || e.target.closest?.('input'))) return; // typing an ID, or looking from outside
+  if (review.active && (review.orbiting() || e.target.closest?.('input, select'))) return; // typing an ID, choosing in a list, or looking from outside
   if (MOVE_KEYS.has(e.code)) { keys.add(e.code); e.preventDefault(); }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
@@ -839,17 +840,41 @@ function worldNormal(hit) {
   return _n.copy(hit.face.normal).applyMatrix3(_nm).normalize();
 }
 
-canvas.addEventListener('dblclick', (e) => {
-  if (!model || review.orbiting()) return;
+// To the floor that was pointed at: one click of the right button, or two quick taps where there is no such
+// button. The left button is for looking round and, in the shape review, for picking a member; two clicks of it
+// still work in the baked mode, where they pick nothing.
+const NO_BUTTON = /OculusBrowser/.test(navigator.userAgent); // a headset's controller on the flat page
+const byTouch = (e) => e.pointerType === 'touch' || e.pointerType === 'pen' || NO_BUTTON;
+const TAP = { ms: 350, px: 30, still: 4, finger: 12 }; // ms and px between two taps; px a mouse, or a finger, may slip in a click
+let press = null; let tapped = null; let touched = false;
+const walks = () => model && !renderer.xr.isPresenting && !review.orbiting();
+canvas.addEventListener('pointerdown', (e) => {
+  touched = byTouch(e); if (!e.isPrimary) { press = tapped = null; return; } // a second finger: not a tap
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp };
+});
+canvas.addEventListener('pointermove', (e) => { if (press && press.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (touched ? TAP.finger : TAP.still)) press = null; });
+canvas.addEventListener('pointercancel', () => { press = tapped = null; });
+canvas.addEventListener('pointerup', (e) => {
+  const p = press; press = null; if (!p || p.id !== e.pointerId || !walks()) { tapped = null; return; }
+  if (e.button === 2) { if (!goTo(e)) showMessage('床を右クリックすると、その場所へ移ります。'); return; }
+  if (e.button !== 0 || !byTouch(e)) return;
+  if (e.timeStamp - p.t > TAP.ms) { tapped = null; return; }
+  if (tapped && p.t - tapped.t < TAP.ms && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < TAP.px) { const { t } = tapped; tapped = null; if (goTo(e)) review.untap(t); } else tapped = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+});
+canvas.addEventListener('contextmenu', (e) => { if (model) e.preventDefault(); });
+canvas.addEventListener('dblclick', (e) => { if (walks() && !touched && debug.kind === 'baked') goTo(e); });
+function goTo(e) {
   const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
-  const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
+  const hit = raycaster.intersectObjects(floorMeshes.filter((o) => o.visible && review.drawn(o)), false)[0]; // what is switched off is not in the way
   const n = hit && worldNormal(hit);
-  if (hit && n && n.y > SPEC.floorNormalY) {
+  if (hit && n && n.y > SPEC.floorNormalY && (debug.kind !== 'shape' || review.ground(hit.object))) {
     rig.position.set(hit.point.x, hit.point.y, hit.point.z);
     state.floorY = hit.point.y;
+    return true;
   }
-});
+  return false;
+}
 
 window.addEventListener('resize', () => {
   if (renderer.xr.isPresenting) return;
@@ -1028,6 +1053,7 @@ function endXrView() {
 
 ui.vr.addEventListener('click', async () => {
   if (renderer.xr.isPresenting) { renderer.xr.getSession()?.end(); return; }
+  state.toXr = true; review.step(0, headWorld(_head)); // the canvas gets its own size back while it still can
   try {
     const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
     session.addEventListener('end', () => { endXrView(); ui.vr.textContent = 'VRで歩く'; });
@@ -1036,7 +1062,7 @@ ui.vr.addEventListener('click', async () => {
     ui.vr.textContent = 'VRを終える';
   } catch (err) {
     showMessage(`VRを始められませんでした: ${err.message || err}`, true);
-  }
+  } finally { state.toXr = false; }
 });
 
 function edge(key, pressed) {
@@ -1164,11 +1190,16 @@ renderer.setAnimationLoop(() => {
   easeHeight(dt);
   panel.visible = xrActive() && floors.length >= 2;
   debug.floorStatus = state.floorStatus;
-  renderer.render(scene, review.active ? review.camera() : camera);
+  review.step(dt, headWorld(_head));
+  const cam = review.active ? review.camera() : camera;
+  review.before(cam);
+  renderer.render(scene, cam);
+  review.after(cam);
   updateStats(dt);
 });
 
 debug.looks = () => { const m = new Set(); model?.traverse((o) => { if (o.isMesh) m.add(o.material); }); return [...m].map((x) => ({ picture: !!x.map, transparent: x.transparent, alphaTest: x.alphaTest, depthWrite: x.depthWrite })); };
+debug.memory = () => ({ ...renderer.info.memory, programs: renderer.info.programs.length });
 debug.pose = () => currentPose();
 debug.eyeHeight = () => lift.position.y + camera.position.y; // eye above the floor the rig stands on
 debug.eyeWorld = () => headWorld(new THREE.Vector3()).toArray();

@@ -42,7 +42,7 @@
     #gw-msg { position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 3; font-size: 13px;
       background: rgba(0,0,0,.75); padding: 8px 12px; border-radius: 6px; display: none; max-width: 90%; }
     #gw-msg.gw-error { background: rgba(160,30,30,.9); }
-    #gw-help { position: fixed; right: 8px; bottom: 8px; z-index: 2; font-size: 11px; color: #bbb; text-align: right;
+    #gw-help { position: fixed; right: 8px; bottom: 8px; z-index: 2; pointer-events: none; font-size: 11px; color: #bbb; text-align: right;
       background: rgba(0,0,0,.45); padding: 6px 8px; border-radius: 6px; white-space: pre-line; }
   </style>
   <script type="importmap">
@@ -73,7 +73,7 @@
     ファイルはこの端末の中だけで読み込み、どこにも送りません。</div>
   <div id="gw-msg" role="status"></div>
   <div id="gw-stats"></div>
-  <div id="gw-help">ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ ダブルクリック: その床へ移動 ／ 上の 1F・2F…: 階の切り替え
+  <div id="gw-help">ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ 床を右クリック（タッチはダブルタップ）: そこへ移動 ／ 上の 1F・2F…: 階の切り替え
 VR: 左スティック 移動 ／ 右スティック左右 回転 ／ 右トリガー: 指した床へ移動 ／ B・Y: 開始位置へ
 VR の階の切り替え: 左手の上のパネルを右コントローラーで指して右トリガー</div>
   <script type="module" src="walkthrough-gltf/app.js"></script>
