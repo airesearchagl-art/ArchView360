@@ -401,7 +401,8 @@ test('quality: the picture is never coarser than in light', async ({ page }) => 
   await page.setViewportSize({ width: 3400, height: 2000 }); // 1700 x 1000 points: more than what standard spends on the shades
   await button(page, '中を歩く').click();
   const full = (await quality(page)).ratio; expect(full).toBe(0.5);
-  for (const m of ['標準', '高精細']) { await button(page, m).click(); expect((await quality(page)).ratio).toBe(full); }
+  // asked before anything of that size is drawn: by the processor it takes most of a minute
+  expect(await page.evaluate(() => { const { review } = window.__gw; const l = ['standard', 'high'].map((m) => { review.quality(m); const { now, ratio } = review.quality(); return [now, ratio]; }); review.quality('light'); return l; })).toEqual([['standard', full], ['high', full]]);
 });
 });
 
