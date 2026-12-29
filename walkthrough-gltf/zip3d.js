@@ -144,15 +144,6 @@
       result.missing = [];
     }
 
-    // Older project ZIPs may name their JSON otherwise (the panorama page takes any .json): one with scenes is a project.
-    if (!projEntry) {
-      for (const e of all.filter((x) => /\.json$/i.test(x.name) && base(x.name) !== MANIFEST).slice(0, 5)) {
-        let data = null;
-        try { data = await readJson(e); } catch { data = null; }
-        if (data && Array.isArray(data.scenes) && data.scenes.length > 0) { result.kind = 'project'; result.project = data; return result; }
-      }
-    }
-
     // archview360.json
     const manEntry = byPath.get(MANIFEST) || all.find((e) => base(e.name) === MANIFEST && !rel(e).includes('/'));
     if (manEntry) {
@@ -176,6 +167,17 @@
         if (result.sets.length) { result.kind = 'models'; return result; }
       } else if (man) {
         result.notes.push(`${MANIFEST} の形（format）が違うので、フォルダの決まりで開きます`);
+      }
+    }
+
+    // Older project ZIPs may name their JSON otherwise (the panorama page takes any .json): one whose scenes
+    // name their image files is a project. Checked after archview360.json, so another JSON in a 3D ZIP (a
+    // converter's work file, a glTF .json) does not turn it into a project.
+    if (!projEntry) {
+      for (const e of all.filter((x) => /\.json$/i.test(x.name) && base(x.name) !== MANIFEST).slice(0, 5)) {
+        let data = null;
+        try { data = await readJson(e); } catch { data = null; }
+        if (data && Array.isArray(data.scenes) && data.scenes.some((x) => x && typeof x.fileName === 'string')) { result.kind = 'project'; result.project = data; return result; }
       }
     }
 

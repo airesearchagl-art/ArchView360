@@ -677,6 +677,7 @@ function chooseSet(zip, info) {
   const close = document.createElement('button'); close.type = 'button'; close.className = 'gw-sets-close'; close.textContent = '閉じる';
   close.addEventListener('click', () => { hideSets(); if (!floors.length) ui.drop.classList.remove('gw-hidden'); });
   setsEl.replaceChildren(h, ...list, close);
+  setsEl.onkeydown = (e) => { if (e.key === 'Escape') close.click(); };
   setsEl.hidden = false; ui.drop.classList.add('gw-hidden');
   list[0].focus();
 }
