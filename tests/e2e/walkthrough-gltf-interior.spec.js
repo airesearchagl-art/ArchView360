@@ -1,9 +1,11 @@
 // Shape review mode of the glTF walkthrough page: what moves or is switched inside a room.
-// Fixture: tests/fixtures/make-interior-glb.mjs, a fictional building, made in memory.
+// Fixtures: tests/fixtures/make-interior-glb.mjs (doors, shutters) and make-room-glb.mjs (gloss,
+// pictures, glass), a fictional building and a fictional room, made in memory.
 const { test, expect } = require('@playwright/test');
 
 let lib;
-test.beforeAll(async () => { lib = await import('../fixtures/make-interior-glb.mjs'); });
+let room;
+test.beforeAll(async () => { lib = await import('../fixtures/make-interior-glb.mjs'); room = await import('../fixtures/make-room-glb.mjs'); });
 
 const settled = (page) => page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
 const files = (levels, options) => levels.map((l) => ({ name: `room_${l}.glb`, mimeType: 'model/gltf-binary', buffer: lib.interiorGlb(l, options) }));
@@ -282,4 +284,130 @@ test('two quick taps go there too, and leave nothing picked', async ({ page }) =
   await tap(2);
   await expect.poll(async () => near(await pose(page), [3, 0, -3]), { timeout: 5000 }).toBeLessThan(0.1);
   expect(await picked(page)).toBe(null);
+});
+
+// ---- how fine the room is drawn
+const quality = (page) => page.evaluate(() => window.__gw.review.quality());
+async function openRoom(page, { place = [4.3, 0, -4, -1.2], options, slow = 1e9 } = {}) {
+  const errors = []; page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.setViewportSize({ width: 800, height: 500 });
+  await page.goto('/walkthrough-gltf.html');
+  await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  const file = { name: 'room_1F.glb', mimeType: 'model/gltf-binary', buffer: room.roomGlb(options) };
+  await page.evaluate(([k, p, ms]) => { localStorage.setItem(k, JSON.stringify({ x: p[0], y: p[1], z: p[2], yaw: p[3] })); window.__gw.review.slow.ms = ms; }, [`gw-start:${file.name}:${file.buffer.length}`, place, slow]); // drawn by the processor here: never fast enough
+  await page.setInputFiles('#gw-input', file); await settled(page);
+  return errors;
+}
+test.describe('quality', () => {
+test.setTimeout(120000); // everything here is drawn by the processor,
+test.use({ deviceScaleFactor: 0.5 }); // so a quarter of the points
+const said = (page) => page.evaluate(() => { window.__said = []; new MutationObserver(() => window.__said.push(document.getElementById('gw-msg').textContent)).observe(document.getElementById('gw-msg'), { childList: true, characterData: true, subtree: true }); });
+const looks = (page) => page.evaluate(() => JSON.stringify(window.__gw.looks()));
+
+test('quality: light to begin with; the finer ones only for someone who walks, and kept on this device', async ({ page }) => {
+  const errors = await openRoom(page);
+  const before = await looks(page);
+  expect((await quality(page)).mode).toBe('light');
+  await button(page, '中を歩く').click();
+  expect(await looks(page)).toBe(before);
+  await button(page, '標準').click();
+  await expect.poll(async () => (await quality(page)).targets).toBe(3);
+  expect(await quality(page)).toMatchObject({ mode: 'standard', now: 'standard', glass: null });
+  await button(page, '全体').click();
+  expect((await quality(page)).now).toBe('light');
+  expect(await looks(page)).toBe(before);
+  await button(page, '中を歩く').click();
+  await page.evaluate(() => window.__gw.review.section(2, 1500));
+  expect((await quality(page)).now).toBe('light');
+  await page.evaluate(() => window.__gw.review.section(2, null));
+  await expect.poll(async () => (await quality(page)).now).toBe('standard');
+  await page.evaluate(() => { window.__gw.sim.begin(); window.__gw.sim.step(0.1, { head: { position: [0, 1.6, 0] } }); });
+  await expect.poll(async () => (await quality(page)).now).toBe('light');
+  await page.evaluate(() => window.__gw.sim.end());
+  await page.reload(); await page.waitForFunction(() => window.__gw && window.__gw.ready);
+  expect((await quality(page)).mode).toBe('standard');
+  expect(errors).toEqual([]);
+});
+
+test('quality: high: the glass reflects, soft on the way and clear when one stands still', async ({ page }) => {
+  const errors = await openRoom(page);
+  const clear = async () => { const { glass } = await quality(page); return [glass?.show, glass?.clear]; };
+  await button(page, '中を歩く').click();
+  await button(page, '高精細').click();
+  await expect.poll(clear, { timeout: 40000 }).toEqual([1, 1]);
+  const { glass } = await quality(page);
+  expect(Math.abs(glass.normal[0])).toBeCloseTo(1, 5);
+  expect(Math.abs(glass.at)).toBeCloseTo(5.2, 3);
+  await page.keyboard.down('KeyS');
+  await expect.poll(async () => [...await clear(), (await quality(page)).glass?.from], { timeout: 20000 }).toEqual([1, 0, 'glance']); // still there, but soft
+  await page.keyboard.up('KeyS');
+  await expect.poll(clear, { timeout: 40000 }).toEqual([1, 1]);
+  expect(errors).toEqual([]);
+});
+
+test('quality: high: frosted glass shows no picture of the room', async ({ page }) => {
+  for (const [options, there] of [[{ glass: 0.9 }, false], [{ matt: 0.9 }, false], [{ matt: 0.1 }, true]]) { // matt: said by a picture
+    await openRoom(page, { options });
+    await button(page, '中を歩く').click();
+    await button(page, '高精細').click();
+    await page.evaluate(() => new Promise((done) => { const t = performance.now(); let n = 0; const f = () => (++n > 8 && performance.now() - t > 1500 ? done() : requestAnimationFrame(f)); f(); }));
+    if (there) await expect.poll(async () => !!(await quality(page)).glass, { timeout: 20000 }).toBe(true); else expect(await quality(page)).toMatchObject({ now: 'high', glass: null });
+  }
+});
+
+test('quality: high: what is round is lit as round, everything else and every other way as the glb says', async ({ page }) => {
+  await openRoom(page);
+  await button(page, '中を歩く').click();
+  const before = await page.evaluate(() => JSON.stringify([window.__gw.review.members().map((m) => m.bbox_mm), window.__gw.triangles]));
+  await button(page, '高精細').click();
+  await expect.poll(async () => (await quality(page)).round, { timeout: 30000 }).toBe(6); // the six balls, not the walls, the table, the sofa
+  expect(await page.evaluate(() => JSON.stringify([window.__gw.review.members().map((m) => m.bbox_mm), window.__gw.triangles]))).toBe(before);
+  await button(page, '軽量').click();
+  await expect.poll(async () => (await quality(page)).round).toBe(0);
+});
+
+test('quality: no more is held after going through the modes and opening the file again', async ({ page }) => {
+  await page.addInitScript(() => { // what the page itself holds: three.js does not count buffers
+    window.__buffers = 0; const gl = WebGL2RenderingContext.prototype; const { createBuffer, deleteBuffer } = gl;
+    gl.createBuffer = function () { window.__buffers++; return createBuffer.call(this); };
+    gl.deleteBuffer = function (b) { if (b) window.__buffers--; return deleteBuffer.call(this, b); };
+  });
+  await openRoom(page);
+  await button(page, '中を歩く').click();
+  const frames = (n) => page.evaluate((k) => new Promise((done) => { const f = () => (k-- > 0 ? requestAnimationFrame(f) : done()); f(); }), n);
+  const round = async () => { for (const m of ['標準', '高精細', '軽量']) { await button(page, m).click(); await frames(3); if (m === '高精細') await expect.poll(async () => (await quality(page)).round, { timeout: 30000 }).toBe(6); } return page.evaluate(() => ({ ...window.__gw.memory(), buffers: window.__buffers })); };
+  await round(); const first = await round();
+  expect(await round()).toEqual(first);
+});
+
+test('quality: too slow, or no memory for a picture: one step down, or light, said once', async ({ page }) => {
+  await openRoom(page, { slow: 0 });
+  await said(page);
+  await page.evaluate(() => Object.assign(window.__gw.review.slow, { over: 400, wait: 100 }));
+  await button(page, '中を歩く').click();
+  await button(page, '高精細').click();
+  await expect.poll(async () => (await quality(page)).now, { timeout: 40000 }).toBe('light');
+  const words = await page.evaluate(() => window.__said.join(' '));
+  expect(words).toContain('「高精細」から「標準」');
+  expect(words).toContain('「標準」から「軽量」');
+  await page.evaluate(() => { window.__gw.review.slow.ms = 1e9; WebGL2RenderingContext.prototype.checkFramebufferStatus = () => 36061; });
+  await button(page, '標準').click();
+  await expect(page.locator('#gw-msg')).toContainText('画質を「軽量」に戻しました');
+  expect(await quality(page)).toMatchObject({ mode: 'light', now: 'light', targets: 0 });
+});
+
+test('quality: the picture is never coarser than in light', async ({ page }) => {
+  await openRoom(page);
+  await page.setViewportSize({ width: 3400, height: 2000 }); // 1700 x 1000 points: more than what standard spends on the shades
+  await button(page, '中を歩く').click();
+  const full = (await quality(page)).ratio; expect(full).toBe(0.5);
+  // asked before anything of that size is drawn: by the processor it takes most of a minute
+  expect(await page.evaluate(() => { const { review } = window.__gw; const l = ['standard', 'high'].map((m) => { review.quality(m); const { now, ratio } = review.quality(); return [now, ratio]; }); review.quality('light'); return l; })).toEqual([['standard', full], ['high', full]]);
+});
+});
+
+test('quality: off with ?off=quality', async ({ page }) => {
+  await open(page, { query: '?off=quality' });
+  await expect(button(page, '高精細')).toHaveCount(0);
+  expect(await quality(page)).toBe(null);
 });
