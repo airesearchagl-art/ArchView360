@@ -3568,7 +3568,7 @@ function init() {
   // this tab; only that tab (event.source) on this site (event.origin) is
   // answered, once, with the File objects themselves (no copy, no URL).
   const GLB_HANDOFF = Object.freeze({ ready: 'av360:glb-ready', files: 'av360:glb-files' });
-  const GLB_HANDOFF_WAIT_MS = 60000;
+  const GLB_HANDOFF_WAIT_MS = 5 * 60 * 1000; // a first load on Quest 3 can be slow
   function _isGlbFile(f) { return !!f && /\.glb$/i.test(f.name || ''); }
   function _fmtMB(bytes) { return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`; }
 
@@ -3945,7 +3945,7 @@ function init() {
 
   function _handleDropZoneFiles(files) {
     const zipFiles   = files.filter(f => f.name.toLowerCase().endsWith('.zip') || f.type === 'application/zip' || f.type === 'application/x-zip-compressed');
-    if (zipFiles.length > 0) { _doImportZipPackage(zipFiles[0]); return; }
+    if (zipFiles.length > 0) { _takeGlbFiles(files); _doImportZipPackage(zipFiles[0]); return; } // glbs beside a ZIP still wait in the dialog
     files = _takeGlbFiles(files);
     if (!files.length) return;
 
@@ -9519,7 +9519,7 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     viewerDragCounter = 0; hideEl(viewerDropOverlay);
     const dropped = Array.from(e.dataTransfer.files);
     const zipFiles = dropped.filter(f => f.name.toLowerCase().endsWith('.zip') || f.type === 'application/zip' || f.type === 'application/x-zip-compressed');
-    if (zipFiles.length > 0) { _doImportZipPackage(zipFiles[0]); return; }
+    if (zipFiles.length > 0) { _takeGlbFiles(dropped); _doImportZipPackage(zipFiles[0]); return; }
     const rest = _takeGlbFiles(dropped);
     if (rest.length) handleFiles(rest); // always adds, never replaces
   });

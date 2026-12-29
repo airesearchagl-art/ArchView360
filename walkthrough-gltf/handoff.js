@@ -48,13 +48,13 @@ export function acceptHandoff({ win = window, onFiles, onError, waitMs = WAIT_MS
   const origin = win.location.origin;
   if (!opener || !origin || origin === 'null') { onError(AGAIN); return true; }
   let done = false;
-  const stop = () => { done = true; win.removeEventListener('message', onMessage); clearTimeout(timer); };
+  // Whatever the end, the link to the opener is cut: nothing more is taken from it.
+  const stop = () => { done = true; win.removeEventListener('message', onMessage); clearTimeout(timer); try { win.opener = null; } catch { /* keep going */ } };
   function onMessage(e) {
     if (done || e.origin !== origin || e.source !== opener) return;
     const got = readHandoff(e.data);
     if (!got) return;
     stop();
-    try { win.opener = null; } catch { /* keep going: the link is no longer used */ }
     onFiles(got.files, got.mode, got.name);
   }
   win.addEventListener('message', onMessage);
