@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ArchView360 - 360°パノラマビューワー</title>
-  <link rel="stylesheet" href="style.css?v=20260720b" />
+  <link rel="stylesheet" href="style.css?v=20261229a" />
 </head>
 <body>
   <header class="header">
@@ -138,6 +138,17 @@
           </div>
         </div>
 
+        <!-- 3Dモデル（GLB）の組。ZIPにも入る。「歩いて見る」で3Dビューアを別のタブで開く -->
+        <div id="model-section" class="floorplan-section model-section" style="display:none">
+          <div class="floorplan-section-hd">
+            <span class="floorplan-section-title">3Dモデル</span>
+          </div>
+          <div id="model-list-el" class="floorplan-list-el"></div>
+          <div id="model-empty-msg" class="floorplan-empty-msg">
+            <p>3Dモデルがありません</p>
+          </div>
+        </div>
+
         <!-- 比較セット一覧 (常時表示) -->
         <div id="compare-sets-panel" class="compare-sets-panel">
           <div class="compare-sets-hd">
@@ -200,6 +211,9 @@
           <span class="vr-note-badge" title="VRモードはMeta Quest BrowserなどのWebXR対応ブラウザ向けです。PC画面拡張や通常モニター表示ではVR表示にならない場合があります。">ⓘ</span>
           <button id="observer-btn" class="toolbar-btn" data-action="observer" title="VR体験者の現在位置・視線方向をFloorMap上で確認します（Observer Mode）">
             <span class="btn-icon">👁</span><span class="btn-label">Observer</span>
+          </button>
+          <button id="walk-btn" class="toolbar-btn" style="display:none" title="この案件の3Dモデル（GLB）を、3Dビューアの別のタブで歩いて見ます">
+            <span class="btn-icon">🚶</span><span class="btn-label">歩いて見る</span>
           </button>
 
           <div class="tb-sep"></div>
@@ -414,7 +428,7 @@
   <input type="file" id="file-input"          accept="image/jpeg,image/png,image/webp,.glb,model/gltf-binary" multiple class="visually-hidden" />
   <input type="file" id="floorplan-input"     accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
   <input type="file" id="json-import-input"   accept=".json,application/json"          class="visually-hidden" />
-  <input type="file" id="import-images-input" accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
+  <input type="file" id="import-images-input" accept="image/jpeg,image/png,image/webp,.glb,model/gltf-binary" multiple class="visually-hidden" />
   <input type="file" id="replace-scene-input" accept="image/jpeg,image/png,image/webp" class="visually-hidden" />
   <input type="file" id="zip-import-input"    accept=".zip,application/zip,application/x-zip-compressed" class="visually-hidden" />
 

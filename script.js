@@ -751,6 +751,7 @@ function init() {
     if (viewerPreviewExitBtn) viewerPreviewExitBtn.style.display = previewActive ? '' : 'none';
     document.body.classList.toggle('preview-active', previewActive);
     updateHistoryControls();
+    renderModelList();
   }
 
   // ============================================================
@@ -965,6 +966,9 @@ function init() {
     // with one symmetric filter — the same shape `markers` already has.
     // { id, sourceSceneId, targetSceneId, heading, label, order, enabled }
     sceneLinks: [],
+    // 3D models (glb), see "3D models (glb) in the project" below.
+    // { id, name, mode, files: [{ fileName, size, file }] }
+    models:     [],
   };
 
   // Reflects HistoryManager's current undo/redo availability onto the
@@ -1913,6 +1917,8 @@ function init() {
     projectState.markers    = [];
     projectState.groups     = [];
     projectState.sceneLinks = [];
+    projectState.models     = [];
+    renderModelList();
     projectState.projectInfo = { client: '', author: '', date: '', notes: '' };
     activeFloorplanId        = null;
     selectedMarkerId         = null;
@@ -3604,17 +3610,17 @@ function init() {
     el.id = 'glb-open-modal'; el.className = 'modal-overlay'; el.style.display = 'none';
     el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-labelledby', 'glb-open-title');
     el.innerHTML =
-      '<div class="modal-box" style="max-width:480px">' +
+      '<div class="modal-box" style="max-width:560px">' +
         '<div class="modal-hd"><span class="modal-title" id="glb-open-title">3Dモデル（GLB）を開く</span>' +
         '<button type="button" class="modal-close-btn" data-glb="cancel" aria-label="閉じる">✕</button></div>' +
         '<div class="modal-body">' +
           '<ul class="import-files-list" id="glb-open-list"></ul>' +
-          '<p class="import-note">3Dビューアを別のタブで開いて表示します。プロジェクトには入りません。' +
-          'ファイルはこの端末の中だけで扱い、どこにも送りません。</p>' +
+          '<p class="import-note" id="glb-open-note"></p>' +
         '</div>' +
-        '<div class="modal-ft">' +
+        '<div class="modal-ft" style="flex-wrap:wrap">' +
           '<button type="button" class="btn btn-secondary" data-glb="cancel">キャンセル</button>' +
           '<button type="button" class="btn btn-secondary" data-glb="more">ほかの階も選ぶ</button>' +
+          '<button type="button" class="btn btn-secondary" data-glb="add" id="glb-add-btn">プロジェクトに入れる</button>' +
           '<button type="button" class="btn btn-primary" data-glb="open" id="glb-open-btn">3Dビューアで開く</button>' +
         '</div>' +
       '</div>' +
@@ -3628,6 +3634,8 @@ function init() {
       else if (act === 'open') {
         const files = _glbPending;
         if (openGlbInWalkthrough(files)) _closeGlbDialog();
+      } else if (act === 'add') {
+        if (addModelSet(_glbPending)) _closeGlbDialog();
       }
     });
     el.addEventListener('keydown', (e) => {
@@ -3662,6 +3670,13 @@ function init() {
       li.append(cat, `${f.name}（${_fmtMB(f.size)}）`);
       return li;
     }));
+    // Editor with a project open may also keep them in the project (3D model section, and the ZIP).
+    const canAdd = canMutateProject() && scenes.length > 0;
+    el.querySelector('#glb-add-btn').style.display = canAdd ? '' : 'none';
+    el.querySelector('#glb-open-note').textContent =
+      '3Dビューアを別のタブで開いて表示します。' +
+      (canAdd ? '「プロジェクトに入れる」を押すと、この組を「3Dモデル」の欄に足します（ZIPにも入ります）。' : 'プロジェクトには入りません。') +
+      'ファイルはこの端末の中だけで扱い、どこにも送りません。';
     showEl(el);
     el.querySelector('#glb-open-btn').focus();
   }
@@ -3673,6 +3688,238 @@ function init() {
     if (glbs.length) _showGlbDialog(glbs);
     return glbs.length ? all.filter(f => !_isGlbFile(f)) : all;
   }
+
+  // ============================================================
+  // 3D models (glb) in the project
+  // ============================================================
+  // projectState.models: [{ id, name, mode, files: [{ fileName, size, file }] }]
+  //   One entry is one "set" (組): the floors of one building, or one model.
+  //   mode is the 3D viewer's 開き方 (auto / shape / baked). file is the File;
+  //   it is null for a file named in project.json that was not given back
+  //   (a JSON import without that glb). Floors, scenes and the tag tree are
+  //   not stored: the 3D viewer takes them from the glb names and contents.
+  // Editor adds, renames, changes the way to open and deletes; Viewer and
+  // viewer.html only walk (「歩いて見る」), which changes nothing.
+  // In a ZIP: models/<id>/<fileName>, stored (not compressed).
+  // renderModeUi() runs early in init(); this `var` (hoisted, no TDZ) keeps
+  // renderModelList() quiet until the constants below exist.
+  var _modelsReady = false; // eslint-disable-line no-var
+  const MODEL_MODES = ['auto', 'shape', 'baked'];
+  const MODEL_MODE_LABEL = { auto: '開き方：自動', shape: '開き方：形状確認', baked: '開き方：焼き込みを歩く' };
+  const MODEL_MAX_FILE_BYTES = 300 * 1024 * 1024;
+  const ZIP_WARN_BYTES = 1024 * 1024 * 1024;
+  const ZIP_MAX_BYTES  = 2 * 1024 * 1024 * 1024;
+  const MODEL_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
+  const modelSection  = $('model-section');
+  const modelListEl   = $('model-list-el');
+  const modelEmptyMsg = $('model-empty-msg');
+  const modelAddBtn   = $('model-add-btn');
+  const walkBtn       = $('walk-btn');
+
+  // A name for a new set: the file name without its floor (office_1F.glb -> office).
+  function _modelNameFor(files) {
+    const stem = (n) => n.replace(/\.glb$/i, '').replace(/(^|[_\-\s.])(B?\d{1,2}F|RF|PH)(?=$|[_\-\s.])/gi, '$1').replace(/[_\-\s.]+$/,'').replace(/^[_\-\s.]+/, '');
+    const names = files.map(f => stem(f.name || f.fileName || ''));
+    const first = names[0] || '';
+    if (first && names.every(n => n === first)) return first.slice(0, 100);
+    return `3Dモデル ${projectState.models.length + 1}`;
+  }
+  // The glbs that can go into the project (300 MB each at most). Says what was left out.
+  function _modelFilesFromPicked(files) {
+    const all = Array.from(files || []);
+    const glbs = all.filter(_isGlbFile);
+    const ok = glbs.filter(f => f.size <= MODEL_MAX_FILE_BYTES);
+    const big = glbs.length - ok.length, other = all.length - glbs.length;
+    if (big || other) showGlobalError(`${big + other} 件を入れませんでした（glb 以外、または 300 MB を超えるもの）。`);
+    return ok.map(f => ({ fileName: f.name, size: f.size, file: f }));
+  }
+  function _modelSize(m) { return m.files.reduce((a, f) => a + (f.size || 0), 0); }
+  function _findModel(id) { return projectState.models.find(m => m.id === id); }
+
+  function _applyModels(list) {
+    projectState.models = list;
+    renderModelList();
+  }
+  function _modelHistory(label, before, after) {
+    _applyModels(after);
+    historyManager.push({ label, undo: () => _applyModels(before), redo: () => _applyModels(after) });
+  }
+  function _copyModels() { return projectState.models.map(m => ({ ...m, files: m.files.slice() })); }
+
+  function addModelSet(files, { name, mode = 'auto' } = {}) {
+    if (!assertEditorMode('3Dモデル追加')) return null;
+    const entries = _modelFilesFromPicked(files);
+    if (!entries.length) return null;
+    const m = { id: genId(), name: (name || _modelNameFor(entries.map(e => e.file))).slice(0, 100), mode: MODEL_MODES.includes(mode) ? mode : 'auto', files: entries };
+    _modelHistory('Add 3D model', _copyModels(), [..._copyModels(), m]);
+    markProjectDirty('3Dモデル追加');
+    showToast(`3Dモデル「${m.name}」を足しました（${entries.length} ファイル・${_fmtMB(_modelSize(m))}）`);
+    return m;
+  }
+  // Floors picked one by one (Quest 3) join the set. A file of the same name takes the old one's place.
+  function addFilesToModel(id, files) {
+    if (!assertEditorMode('3Dモデルに足す')) return;
+    const entries = _modelFilesFromPicked(files);
+    const before = _copyModels();
+    const after = _copyModels();
+    const m = after.find(x => x.id === id);
+    if (!m || !entries.length) return;
+    for (const e of entries) {
+      const i = m.files.findIndex(f => f.fileName === e.fileName);
+      if (i >= 0) m.files[i] = e; else m.files.push(e);
+    }
+    _modelHistory('Add 3D model files', before, after);
+    markProjectDirty('3Dモデルに足す');
+  }
+  function deleteModelSet(id) {
+    if (!assertEditorMode('3Dモデル削除')) return;
+    if (!_findModel(id)) return;
+    _modelHistory('Delete 3D model', _copyModels(), _copyModels().filter(m => m.id !== id));
+    markProjectDirty('3Dモデル削除');
+  }
+  function _changeModel(id, patch, label) {
+    if (!assertEditorMode(label)) return;
+    const before = _copyModels(), after = _copyModels();
+    const m = after.find(x => x.id === id);
+    if (!m) return;
+    Object.assign(m, patch);
+    _modelHistory(label === '3Dモデルの名前' ? 'Rename 3D model' : 'Change 3D model mode', before, after);
+    markProjectDirty(label);
+  }
+  // Viewer and Editor alike: nothing in the project changes.
+  function walkModel(id) {
+    const m = _findModel(id);
+    if (!m) return;
+    const files = m.files.filter(f => f.file).map(f => f.file);
+    const lacking = m.files.length - files.length;
+    if (!files.length) { showGlobalError(`「${m.name}」の glb がありません。JSONから開いたときは、同じ名前の glb も選んでください。`); return; }
+    if (openGlbInWalkthrough(files, { mode: m.mode, name: m.name }) && lacking) showToast(`${lacking} 件の glb が無いので、残りで開きます`);
+  }
+
+  // The hidden picker for 「＋ 追加」 and 「＋ 階」.
+  let _modelPickTarget = null; // null: a new set; an id: add to that set
+  const modelPickInput = document.createElement('input');
+  modelPickInput.type = 'file'; modelPickInput.id = 'model-pick-input'; modelPickInput.multiple = true;
+  modelPickInput.accept = '.glb,model/gltf-binary'; modelPickInput.className = 'visually-hidden';
+  document.body.appendChild(modelPickInput);
+  modelPickInput.addEventListener('change', () => {
+    const picked = Array.from(modelPickInput.files || []);
+    modelPickInput.value = '';
+    if (!picked.length) return;
+    if (_modelPickTarget && _findModel(_modelPickTarget)) addFilesToModel(_modelPickTarget, picked);
+    else addModelSet(picked);
+  });
+  function _pickModelFiles(targetId) {
+    if (!assertEditorMode('3Dモデル追加')) return;
+    _modelPickTarget = targetId || null;
+    modelPickInput.click();
+  }
+  if (modelAddBtn) modelAddBtn.addEventListener('click', () => _pickModelFiles(null));
+
+  function renderModelList() {
+    if (!_modelsReady || !modelSection || !modelListEl) return;
+    const models = projectState.models;
+    const editing = canMutateProject();
+    modelSection.style.display = models.length || editing ? '' : 'none';
+    if (walkBtn) walkBtn.style.display = models.length ? '' : 'none';
+    modelListEl.replaceChildren();
+    if (modelEmptyMsg) modelEmptyMsg.style.display = models.length ? 'none' : '';
+    modelListEl.style.display = models.length ? '' : 'none';
+    for (const m of models) {
+      const row = document.createElement('div');
+      row.className = 'floorplan-item model-item';
+      row.dataset.modelId = m.id;
+      const icon = document.createElement('span'); icon.className = 'floorplan-icon'; icon.textContent = '🧊';
+      const body = document.createElement('div'); body.className = 'model-body';
+      const nameEl = document.createElement('span'); nameEl.className = 'floorplan-name model-name';
+      nameEl.textContent = m.name; nameEl.title = m.files.map(f => f.fileName).join('\n');
+      const lacking = m.files.filter(f => !f.file).length;
+      const meta = document.createElement('span'); meta.className = 'model-meta' + (lacking ? ' model-lacking' : '');
+      meta.textContent = `${m.files.length} ファイル・${_fmtMB(_modelSize(m))}` + (lacking ? `・${lacking} 件が無い` : '');
+      body.append(nameEl, meta);
+      nameEl.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        if (!canMutateProject()) return;
+        nameEl.contentEditable = 'true'; nameEl.classList.add('editing'); nameEl.focus();
+        const r = document.createRange(); r.selectNodeContents(nameEl);
+        const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      });
+      nameEl.addEventListener('blur', () => {
+        nameEl.contentEditable = 'false'; nameEl.classList.remove('editing');
+        const v = nameEl.textContent.trim().slice(0, 100);
+        if (canMutateProject() && v && v !== m.name) _changeModel(m.id, { name: v }, '3Dモデルの名前');
+        else nameEl.textContent = m.name;
+      });
+      nameEl.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter') { e.preventDefault(); nameEl.blur(); }
+        if (e.key === 'Escape') { nameEl.textContent = m.name; nameEl.blur(); }
+      });
+      const mode = document.createElement('select'); mode.className = 'model-mode editor-only'; mode.setAttribute('aria-label', '開き方');
+      for (const v of MODEL_MODES) { const o = document.createElement('option'); o.value = v; o.textContent = MODEL_MODE_LABEL[v]; mode.appendChild(o); }
+      mode.value = m.mode;
+      mode.addEventListener('change', () => _changeModel(m.id, { mode: mode.value }, '3Dモデルの開き方'));
+      mode.addEventListener('keydown', (e) => e.stopPropagation());
+      const walk = document.createElement('button'); walk.type = 'button'; walk.className = 'sidebar-btn model-walk-btn';
+      walk.textContent = '🚶 歩いて見る'; walk.title = '3Dビューアを別のタブで開いて、この組の glb を見ます';
+      walk.addEventListener('click', (e) => { e.stopPropagation(); walkModel(m.id); });
+      const more = document.createElement('button'); more.type = 'button'; more.className = 'sidebar-btn model-more-btn editor-only';
+      more.textContent = '＋ 階'; more.title = 'この組に glb を足します（1F・2F… を1つずつ選んでも同じ組に入ります）';
+      more.addEventListener('click', (e) => { e.stopPropagation(); _pickModelFiles(m.id); });
+      const del = document.createElement('button'); del.type = 'button'; del.className = 'floorplan-del-btn model-del-btn editor-only';
+      del.textContent = '×'; del.title = 'この3Dモデルの組を削除';
+      del.addEventListener('click', (e) => { e.stopPropagation(); deleteModelSet(m.id); });
+      const actions = document.createElement('div'); actions.className = 'model-actions';
+      actions.append(mode, walk, more);
+      row.append(icon, body, del, actions);
+      modelListEl.appendChild(row);
+    }
+  }
+
+  // 「歩いて見る」 on the toolbar: one set opens at once, several give a short list.
+  let _walkMenu = null;
+  function _closeWalkMenu() { if (_walkMenu) { _walkMenu.remove(); _walkMenu = null; } }
+  if (walkBtn) walkBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const models = projectState.models;
+    if (models.length === 1) { walkModel(models[0].id); return; }
+    if (_walkMenu) { _closeWalkMenu(); return; }
+    _walkMenu = document.createElement('div');
+    _walkMenu.id = 'walk-menu'; _walkMenu.className = 'walk-menu'; _walkMenu.setAttribute('role', 'menu');
+    for (const m of models) {
+      const b = document.createElement('button'); b.type = 'button'; b.setAttribute('role', 'menuitem');
+      b.textContent = m.name;
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); _closeWalkMenu(); walkModel(m.id); });
+      _walkMenu.appendChild(b);
+    }
+    const r = walkBtn.getBoundingClientRect();
+    _walkMenu.style.left = `${Math.max(8, r.left)}px`; _walkMenu.style.top = `${r.bottom + 4}px`;
+    document.body.appendChild(_walkMenu);
+  });
+  document.addEventListener('click', _closeWalkMenu);
+
+  // project.json `models`, checked: an id, a name, a way to open, and plain glb names.
+  function _modelsFromData(data) {
+    if (!Array.isArray(data && data.models)) return [];
+    const out = [];
+    for (const md of data.models.slice(0, 100)) {
+      if (!md || typeof md !== 'object' || !Array.isArray(md.files)) continue;
+      const files = md.files
+        .filter(f => f && typeof f.fileName === 'string' && /\.glb$/i.test(f.fileName) && !/[\\/]/.test(f.fileName) && f.fileName.length <= 255)
+        .slice(0, 64)
+        .map(f => ({ fileName: f.fileName, size: Number.isFinite(f.size) && f.size >= 0 ? f.size : 0, file: null }));
+      if (!files.length) continue;
+      out.push({
+        id: typeof md.id === 'string' && MODEL_ID_RE.test(md.id) ? md.id : genId(),
+        name: (typeof md.name === 'string' && md.name.trim() ? md.name.trim() : `3Dモデル ${out.length + 1}`).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100),
+        mode: MODEL_MODES.includes(md.mode) ? md.mode : 'auto',
+        files,
+      });
+    }
+    return out;
+  }
+  _modelsReady = true;
+  renderModelList();
 
   // ============================================================
   // Drop zone — supports panorama images, JSON, or JSON + images together
@@ -8662,6 +8909,12 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
       // B2: additive and optional — an older build simply ignores this key,
       // and a project written before B2 imports as an empty graph.
       sceneLinks: projectState.sceneLinks.map(l => ({ ...l })),
+      // 3D models: additive and optional like sceneLinks. Only the names and
+      // sizes are written; the glbs themselves go into the ZIP (models/<id>/).
+      models: projectState.models.map(m => ({
+        id: m.id, name: m.name, mode: m.mode,
+        files: m.files.map(f => ({ fileName: f.fileName, size: f.size })),
+      })),
       compareSets: _loadCompareSets(),
     };
   }
@@ -8695,7 +8948,18 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     if (!assertEditorMode('ZIPパッケージ書き出し')) return;
     if (typeof JSZip === 'undefined') { showGlobalError('JSZipの読み込みに失敗しました。'); return; }
     if (!scenes.length) { showToast('書き出すシーンがありません'); return; }
-    showToast('パッケージを作成中…');
+    // The whole ZIP is built in the browser's memory: say how big it gets
+    // before starting, ask past 1 GB, stop past 2 GB.
+    const _sizeOf = (e) => (e.file ? e.file.size : 0);
+    const totalBytes = scenes.reduce((a, x) => a + _sizeOf(x), 0)
+      + projectState.floorplans.reduce((a, x) => a + _sizeOf(x), 0)
+      + projectState.models.reduce((a, m) => a + m.files.reduce((b, f) => b + (f.file ? f.file.size : 0), 0), 0);
+    if (totalBytes > ZIP_MAX_BYTES) {
+      showGlobalError(`ZIPが大きすぎます（約 ${_fmtMB(totalBytes)}）。2 GB までにしてください（3Dモデルの組を分けるなど）。`);
+      return;
+    }
+    if (totalBytes > ZIP_WARN_BYTES && !confirm(`ZIPは約 ${_fmtMB(totalBytes)} になります。作るのに時間とメモリがかかります。書き出しますか？`)) return;
+    showToast(`パッケージを作成中…（約 ${_fmtMB(totalBytes)}）`);
     try {
       const zip = new JSZip();
       const data = _buildProjectData();
@@ -8726,6 +8990,16 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
         }
       }
 
+      // glbs are stored as they are: KTX2 / meshopt data hardly shrinks, and a
+      // stored entry can be read straight from the ZIP file later (see
+      // _zipEntryBlob), without loading it into memory.
+      for (const m of projectState.models) {
+        for (const f of m.files) {
+          if (f.file) zip.file(`models/${m.id}/${f.fileName}`, f.file, { binary: true, compression: 'STORE' });
+          else missing.push(f.fileName);
+        }
+      }
+
       zip.file('project.json', JSON.stringify(data, null, 2));
       zip.file('README.txt',
         'ArchView360 Project Package\n' +
@@ -8733,7 +9007,11 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
         'このZIPには以下が含まれます:\n' +
         '  - project.json      : シーン構成・マーカー・比較セットなどの設定\n' +
         '  - panoramas/         : パノラマ画像\n' +
-        '  - floorplans/        : 平面図画像\n\n' +
+        '  - floorplans/        : 平面図画像\n' +
+        '  - models/            : 3Dモデル（GLB）。組ごとのフォルダに、圧縮せずに入っています\n\n' +
+        '3Dモデルについて:\n' +
+        '  3Dモデルの入ったZIPを古い版のArchView360で開くと、3Dモデルだけが無視されます。\n' +
+        '  その版で書き出し直すと、3Dモデルは入りません。\n\n' +
         '開き方:\n' +
         '  ArchView360 (index.html) を開き、この ZIP ファイルをそのまま\n' +
         '  ドラッグ＆ドロップしてください。画像・平面図・設定がまとめて復元されます。\n\n' +
@@ -8795,13 +9073,17 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     const fpCount    = _importData.floorplans?.length || 0;
     const mkCount    = _importData.markers?.length    || 0;
     const csCount    = _importData.compareSets?.length || 0;
-    const totalFiles = sceneFiles.length + fpFiles.length;
+    const modelFiles = _modelsFromData(_importData).flatMap(m => m.files.map(f => f.fileName));
+    const totalFiles = sceneFiles.length + fpFiles.length + modelFiles.length;
 
     const panoList = sceneFiles.map(fn =>
       `<li class="import-file-item"><span class="import-file-cat">🖼️</span>${_esc(fn)}</li>`
     ).join('');
     const fpList = fpFiles.map(fn =>
       `<li class="import-file-item"><span class="import-file-cat">🗺️</span>${_esc(fn)}</li>`
+    ).join('');
+    const modelList = modelFiles.map(fn =>
+      `<li class="import-file-item"><span class="import-file-cat">🧊</span>${_esc(fn)}</li>`
     ).join('');
 
     importModalBody.innerHTML =
@@ -8810,11 +9092,13 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
         `<span class="import-badge">平面図 ${fpCount}</span>` +
         `<span class="import-badge">マーカー ${mkCount}</span>` +
         `<span class="import-badge">比較セット ${csCount}</span>` +
+        (modelFiles.length ? `<span class="import-badge">3Dモデル ${_modelsFromData(_importData).length}</span>` : '') +
       `</div>` +
       `<p class="import-files-label">必要な画像ファイル（合計 ${totalFiles} 件）— 同名ファイルを選択してください</p>` +
       `<ul class="import-files-list">` +
         (panoList || `<li class="import-file-item import-file-none">パノラマ画像なし</li>`) +
         (fpList   || '') +
+        (modelList || '') +
       `</ul>` +
       `<p class="import-note">ℹ️ JSONには画像データが含まれません。ファイル名が完全一致したものだけ復元されます。別PCで復元するには画像ファイル一式が必要です。</p>`;
 
@@ -8822,7 +9106,9 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     showEl(importModal);
   }
 
-  async function _doImportWithFiles(fileList) {
+  // modelFiles (ZIP only): Map of `${id}/${fileName}` -> File, so that two sets
+  // may hold glbs of the same name. From JSON, glbs are matched by name.
+  async function _doImportWithFiles(fileList, modelFiles = null) {
     if (!_importData) return;
     // Same "open into empty project" exception as handleFiles(): restoring
     // a JSON/ZIP into an empty viewer is viewing a file, not editing one.
@@ -8920,6 +9206,23 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
       renderFloorplanList();
     }
 
+    // 3D models — kept even when a glb is missing, so that the set and its
+    // name survive a JSON import; the row then says how many are missing.
+    // Same merge rule as markers: a set of the same id is replaced.
+    const newModels = _modelsFromData(_importData);
+    let restoredModelFiles = 0;
+    for (const m of newModels) {
+      for (const f of m.files) {
+        const got = modelFiles ? modelFiles.get(`${m.id}/${f.fileName}`) : fileMap[f.fileName];
+        if (got && _isGlbFile(got)) { f.file = got; f.size = got.size; restoredModelFiles++; }
+      }
+    }
+    if (newModels.length && scenes.length) {
+      const ids = new Set(newModels.map(m => m.id));
+      projectState.models = [...projectState.models.filter(m => !ids.has(m.id)), ...newModels];
+      renderModelList();
+    }
+
     // Markers — use restored scene/FP IDs (JSON IDs preserved)
     const validSceneIds = new Set(scenes.map(s => s.id));
     const validFpIds    = new Set(projectState.floorplans.map(f => f.id));
@@ -8978,7 +9281,8 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     // handleFiles().
     if (projectWasEmpty) markProjectClean('プロジェクトを開く');
     else markProjectDirty('JSON/ZIP読み込み');
-    showToast(`復元完了: シーン ${restoredScenes} / 平面図 ${restoredFPs} / マーカー ${restoredMk} / 比較セット ${restoredCs}`);
+    showToast(`復元完了: シーン ${restoredScenes} / 平面図 ${restoredFPs} / マーカー ${restoredMk} / 比較セット ${restoredCs}` +
+      (newModels.length ? ` / 3Dモデル ${newModels.length}（glb ${restoredModelFiles}/${newModels.reduce((a, m) => a + m.files.length, 0)}）` : ''));
   }
 
   // ============================================================
@@ -8986,7 +9290,107 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
   // ============================================================
   function openImportZip() { zipImportInput && zipImportInput.click(); }
 
+  // ---- Reading a ZIP with 3D models, without loading it into memory ----
+  // JSZip reads the whole ZIP into memory. With glbs inside (hundreds of MB),
+  // that is too much on Quest 3. So a ZIP that has models/ is read here: only
+  // its directory at the end is loaded; a stored glb becomes a slice of the
+  // ZIP file itself (no copy); images and project.json are decompressed one
+  // by one (DecompressionStream). A ZIP without models/ (every older ZIP) is
+  // read by JSZip exactly as before. ZIP64, split and encrypted ZIPs are left
+  // to JSZip too.
+  async function _readZipDirectory(file) {
+    const tailLen = Math.min(file.size, 22 + 65535);
+    const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+    let eocd = -1;
+    for (let i = tailLen - 22; i >= 0; i--) { if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break; } }
+    if (eocd < 0) throw new Error('ZIPの目次が見つかりません');
+    const disk = tail.getUint16(eocd + 4, true), count = tail.getUint16(eocd + 10, true);
+    const cdSize = tail.getUint32(eocd + 12, true), cdOff = tail.getUint32(eocd + 16, true);
+    if (disk !== 0 || count === 0xffff || cdOff === 0xffffffff || cdSize === 0xffffffff) throw new Error('ZIP64・分割ZIP');
+    if (cdOff + cdSize > file.size) throw new Error('ZIPの目次が壊れています');
+    const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+    const dec = new TextDecoder('utf-8');
+    const out = [];
+    let p = 0;
+    for (let n = 0; n < count; n++) {
+      if (p + 46 > cd.byteLength || cd.getUint32(p, true) !== 0x02014b50) throw new Error('ZIPの目次が壊れています');
+      const nl = cd.getUint16(p + 28, true), xl = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+      const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+      out.push({
+        name, flags: cd.getUint16(p + 8, true), method: cd.getUint16(p + 10, true),
+        csize: cd.getUint32(p + 20, true), usize: cd.getUint32(p + 24, true), off: cd.getUint32(p + 42, true),
+        dir: name.endsWith('/'),
+      });
+      p += 46 + nl + xl + cl;
+    }
+    return out;
+  }
+  async function _zipEntryBlob(file, e) {
+    if (e.flags & 1) throw new Error('暗号化されています');
+    const h = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
+    if (h.byteLength < 30 || h.getUint32(0, true) !== 0x04034b50) throw new Error('ZIPの中身が壊れています');
+    const start = e.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+    if (start + e.csize > file.size) throw new Error('ZIPの中身が壊れています');
+    const raw = file.slice(start, start + e.csize);
+    if (e.method === 0) return raw;
+    if (e.method === 8) return new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+    throw new Error(`この圧縮の方式（${e.method}）は読めません`);
+  }
+  // ZIP entries of models/<id>/<file>.glb -> Map `${id}/${file}` -> File
+  function _zipModelKey(name) {
+    const m = /^(?:.*\/)?models\/([A-Za-z0-9_-]{1,40})\/([^/\\]+\.glb)$/i.exec(name);
+    return m ? `${m[1]}/${m[2]}` : null;
+  }
+
+  async function _doImportZipLazy(zipFile, dir) {
+    const entries = dir.filter(e => !e.dir);
+    const jsonEntry = entries.find(e => /(^|\/)project\.json$/i.test(e.name)) || entries.find(e => e.name.toLowerCase().endsWith('.json'));
+    if (!jsonEntry) { showGlobalError('ZIP内にproject.jsonが見つかりませんでした。'); return true; }
+    let importData;
+    try {
+      importData = JSON.parse(await (await _zipEntryBlob(zipFile, jsonEntry)).text());
+    } catch (err) {
+      showGlobalError(`project.jsonの解析に失敗しました: ${err.message}`);
+      return true;
+    }
+    const fileList = [];
+    const modelFiles = new Map();
+    for (const e of entries) {
+      if (e === jsonEntry || /readme\.txt$/i.test(e.name)) continue;
+      const baseName = e.name.split('/').pop();
+      const key = _zipModelKey(e.name);
+      try {
+        if (key) {
+          modelFiles.set(key, new File([await _zipEntryBlob(zipFile, e)], baseName, { type: 'model/gltf-binary' }));
+        } else if (/\.(jpe?g|png|webp)$/i.test(e.name)) {
+          const ext = (baseName.split('.').pop() || '').toLowerCase();
+          const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+          fileList.push(new File([await _zipEntryBlob(zipFile, e)], baseName, { type: mime }));
+        }
+      } catch { /* skip unreadable entry; reported as missing below */ }
+    }
+    const availableNames = new Set(fileList.map(f => f.name));
+    const missing = [
+      ...((importData.scenes || []).map(s => s.fileName)),
+      ...((importData.floorplans || []).map(f => f.fileName)),
+    ].filter(Boolean).filter(n => !availableNames.has(n));
+    for (const m of _modelsFromData(importData)) for (const f of m.files) if (!modelFiles.has(`${m.id}/${f.fileName}`)) missing.push(f.fileName);
+    _importData = importData;
+    _doImportWithFiles(fileList, modelFiles);
+    if (missing.length) showToast(`一部のファイルがZIP内に見つかりませんでした: ${missing.join(', ')}`);
+    return true;
+  }
+
   async function _doImportZipPackage(zipFile) {
+    // A ZIP with 3D models: read without loading the whole file (see above).
+    if (typeof DecompressionStream !== 'undefined' && typeof Response !== 'undefined') {
+      let dir = null;
+      try { dir = await _readZipDirectory(zipFile); } catch { dir = null; }
+      if (dir && dir.some(e => !e.dir && _zipModelKey(e.name))) {
+        showToast('パッケージを読み込み中…');
+        if (await _doImportZipLazy(zipFile, dir)) return;
+      }
+    }
     if (typeof JSZip === 'undefined') { showGlobalError('JSZipの読み込みに失敗しました。'); return; }
     showToast('パッケージを読み込み中…');
     let zip;
@@ -9038,8 +9442,19 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     ].filter(Boolean);
     const missing = expectedNames.filter(n => !availableNames.has(n));
 
+    // 3D models, when the reader above could not be used (no
+    // DecompressionStream, ZIP64…): through JSZip, into memory.
+    const modelFiles = new Map();
+    if (Array.isArray(importData.models)) {
+      for (const name of entries) {
+        const key = _zipModelKey(name);
+        if (!key) continue;
+        try { modelFiles.set(key, new File([await zip.files[name].async('blob')], name.split('/').pop(), { type: 'model/gltf-binary' })); } catch { /* reported by the row */ }
+      }
+    }
+
     _importData = importData;
-    _doImportWithFiles(fileList);
+    _doImportWithFiles(fileList, modelFiles.size ? modelFiles : null);
 
     if (missing.length) {
       showToast(`一部の画像がZIP内に見つかりませんでした: ${missing.join(', ')}`);
