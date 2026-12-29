@@ -1918,6 +1918,7 @@ function init() {
     projectState.groups     = [];
     projectState.sceneLinks = [];
     projectState.models     = [];
+    _walkHint = null;
     renderModelList();
     projectState.projectInfo = { client: '', author: '', date: '', notes: '' };
     activeFloorplanId        = null;
@@ -1936,6 +1937,9 @@ function init() {
 
     hideEl(viewerLayout);
     showEl(uploadSection);
+    // Undo/redo belong to the project that is gone: kept, they would put its
+    // scenes, markers or 3D model sets back into the next one.
+    historyManager.clear();
     // The project data itself is always empty/pristine after this point,
     // but whether that counts as an acknowledged "clean" state depends on
     // *why* this ran — see markClean's doc comment above and each call
@@ -2571,6 +2575,7 @@ function init() {
         // starting the rAF loop as well would double-render every frame.
         if (!inVrSession) startRender();
         showToast('ドラッグで自由に見回せます');
+        if (_walkHint) _sayWalkHint(); // a restored project's 3D models: said after this hint
       },
       (prog) => {
         if (prog.total > 0) {
@@ -3763,6 +3768,19 @@ function init() {
   const modelEmptyMsg = $('model-empty-msg');
   const modelAddBtn   = $('model-add-btn');
   const walkBtn       = $('walk-btn');
+  // A restored project's 3D models, said once after its first scene is shown
+  // (loadPanorama), and only while those sets are still in the project.
+  var _walkHint = null; // eslint-disable-line no-var
+  function _sayWalkHint() {
+    const h = _walkHint;
+    _walkHint = null;
+    if (!h) return;
+    setTimeout(() => {
+      if (!walkBtn || walkBtn.style.display === 'none') return;
+      if (!projectState.models.some(m => h.ids.has(m.id) && m.files.some(f => f.file))) return;
+      showToast('この案件の3Dモデルは「🚶 歩いて見る」で開けます', 4000);
+    }, 3000);
+  }
 
   // A name for a new set: the file name without its floor (office_1F.glb -> office).
   function _modelNameFor(files) {
@@ -3974,6 +3992,7 @@ function init() {
       if (!md || typeof md !== 'object' || !Array.isArray(md.files)) continue;
       const files = md.files
         .filter(f => f && typeof f.fileName === 'string' && /\.glb$/i.test(f.fileName) && !/[\\/]/.test(f.fileName) && f.fileName.length <= 255)
+        .filter((f, i, all) => all.findIndex(g => g.fileName === f.fileName) === i) // one name once (a hand-edited project.json)
         .slice(0, 64)
         .map(f => ({ fileName: f.fileName, size: Number.isFinite(f.size) && f.size >= 0 ? f.size : 0, file: null }));
       if (!files.length) continue;
@@ -9301,6 +9320,9 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     }
     if (newModels.length && scenes.length) {
       const ids = new Set(newModels.map(m => m.id));
+      // A set of the same id takes the old one's place. Undo/redo find a set by its id,
+      // so their entries would now act on the imported set: they are dropped.
+      if (projectState.models.some(m => ids.has(m.id))) historyManager.clear();
       projectState.models = [...projectState.models.filter(m => !ids.has(m.id)), ...newModels];
       renderModelList();
     }
@@ -9368,8 +9390,9 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     if (newModels.length && restoredModelFiles && walkBtn) {
       walkBtn.classList.add('walk-btn-hint');
       setTimeout(() => walkBtn.classList.remove('walk-btn-hint'), 6000);
-      // said again once the first scene's own hint (ドラッグで自由に見回せます) has had its turn
-      setTimeout(() => showToast('このZIPの3Dモデルは「🚶 歩いて見る」で開けます'), 3000);
+      // Said again once the first scene is shown and its own hint (ドラッグで自由に見回せます)
+      // has had its turn; not when the sets were added to a project already open (no scene loads).
+      if (projectWasEmpty) _walkHint = { ids: new Set(newModels.map(m => m.id)) };
     }
     _refreshGlbDialog();
   }

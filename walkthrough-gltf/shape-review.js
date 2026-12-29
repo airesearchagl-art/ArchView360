@@ -29,6 +29,9 @@ import { uses } from './shape-features.js';
 
 const FORMAT = 'shc-model/1';
 const CHANGE = { 追加: 0x16a34a, 寸法: 0xea580c, 移動: 0x2563eb, 属性: 0x9333ea, 材質: 0x9333ea, 削除: 0xdc2626 };
+// A change the converter may add later, or a value of another shape, is shown in grey rather than stopping the panel.
+const changeOf = (m) => (Array.isArray(m.change) && m.change.length && m.change.every((c) => typeof c === 'string') ? m.change : null);
+const changeColor = (k) => (Object.hasOwn(CHANGE, k) ? CHANGE[k] : 0x888888);
 const PICK = 0xffc400;
 const CUT = { solid: 0x2b3038, see: 0x7fb2cc, line: 0xf4f6f8, open: 0xff7a1a }; // cut faces, their outlines, solids that do not close
 // Floors shown together: above this, the panel says how heavy it is and asks first.
@@ -218,7 +221,7 @@ export function createShapeReview(host) {
   function capColor(f) {
     if (inSelection(f.owner, f.member)) return PICK;
     const m = f.owner.info.members[f.member];
-    if (view.changes && m.change) return CHANGE[m.change[0]];
+    if (view.changes && changeOf(m)) return changeColor(changeOf(m)[0]);
     return f.see ? CUT.see : CUT.solid;
   }
   // a point of the plane (its two other axes, in m) -> world
@@ -393,7 +396,7 @@ export function createShapeReview(host) {
       });
       if (view.changes) {
         p.info.members.forEach((m, i) => {
-          if (m.change && shown(p, m) && seen(m)) lay(memberMesh(p, i, overlay(CHANGE[m.change[0]], 0.6)));
+          if (changeOf(m) && shown(p, m) && seen(m)) lay(memberMesh(p, i, overlay(changeColor(changeOf(m)[0]), 0.6)));
         });
         for (const r of p.info.removed) {
           const [a, b] = r.bbox_mm.map((q) => toWorld(q));
@@ -681,13 +684,15 @@ export function createShapeReview(host) {
   const weigh = (labels) => {
     const list = host.floors().filter((f) => labels.has(f.label));
     const known = list.reduce((s, f) => s + (f.triangles || 0), 0); // at least this many
-    return { floors: list.length, bytes: list.reduce((s, f) => s + (f.size || 0), 0), known, triangles: list.every((f) => f.triangles !== undefined) ? known : null };
+    // the bytes once read: a meshopt-compressed glb unpacks to about twice its file
+    const bytes = list.reduce((s, f) => s + (f.unpacked ?? f.size ?? 0), 0);
+    return { floors: list.length, bytes, packed: list.some((f) => (f.unpacked ?? 0) > (f.size ?? 0)), known, triangles: list.every((f) => f.triangles !== undefined) ? known : null };
   };
   // A plain glb: one file in memory whatever is shown, and no baseline for the weight of a floor but its triangles.
   const plain = () => !!(parts[0] && parts[0].info.standard);
   const heavy = (w) => (!plain() && w.bytes > HEAVY.bytes) || w.known > HEAVY.triangles;
   const size = (b) => (b < 1e5 ? `${Math.ceil(b / 1e3)}KB` : `${(b / 1e6).toFixed(1)}MB`);
-  const weight = (w) => [w.triangles === null ? '' : `三角形 ${w.triangles.toLocaleString('ja-JP')}`, plain() && w.triangles !== null ? '' : size(w.bytes)].filter(Boolean).join('・');
+  const weight = (w) => [w.triangles === null ? '' : `三角形 ${w.triangles.toLocaleString('ja-JP')}`, plain() && w.triangles !== null ? '' : `${size(w.bytes)}${w.packed ? '（展開後）' : ''}`].filter(Boolean).join('・');
   // Shows these floors together (labels), or only the current one (null).
   function showFloors(labels) {
     const now = labels && labels.size > 1 ? new Set(labels) : null;
@@ -789,7 +794,7 @@ export function createShapeReview(host) {
     return [el('dl', {}, ...row('ID', m.id), ...(m.name ? row('名前', m.name) : []), ...tag, ...row('階', m.level),
       ...Object.entries(m.attrs || {}).flatMap(([k, v]) => row(A[k] || k, v)),
       ...row('外形mm', `${[0, 1, 2].map((i) => mm(b[i] - a[i])).join(' × ')}（X×Y×Z）`),
-      ...row('位置mm', `X ${mm(a[0])}　Y ${mm(a[1])}　Z ${mm(a[2])}`), ...(m.open ? row('切り口', '形が閉じていないので、断面でふさげない所があります') : []), ...(m.change ? row('変更', m.change.join('・')) : []))];
+      ...row('位置mm', `X ${mm(a[0])}　Y ${mm(a[1])}　Z ${mm(a[2])}`), ...(m.open ? row('切り口', '形が閉じていないので、断面でふさげない所があります') : []), ...(changeOf(m) ? row('変更', changeOf(m).join('・')) : []))];
   }
 
   // ---- a plain glb: names instead of IDs, the nesting, and what was guessed
@@ -835,7 +840,7 @@ export function createShapeReview(host) {
     const members = parts.flatMap((p) => p.info.members.filter((m) => !m.reference && seen(m)));
     const b = bounds();
     const range = [[b.min.x, b.max.x], [-b.max.z, -b.min.z], [b.min.y, b.max.y]].map((r) => r.map((v) => Math.round(v * 1000)));
-    const changed = info.previous_version ? parts.flatMap((p) => [...p.info.members.filter((m) => m.change).map((m) => m.change[0]), ...p.info.removed.map(() => '削除')]) : [];
+    const changed = info.previous_version ? parts.flatMap((p) => [...p.info.members.filter((m) => changeOf(m)).map((m) => changeOf(m)[0]), ...p.info.removed.map(() => '削除')]) : [];
     const views = [['全体', [1, 0.75, 1]], ['上', [0, 1, 0]], ['南', [0, 0, 1]], ['北', [0, 0, -1]], ['東', [1, 0, 0]], ['西', [-1, 0, 0]]];
     panel.replaceChildren(
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),
@@ -867,7 +872,7 @@ export function createShapeReview(host) {
       ...(parts.some((p) => p.info.spaces.length) ? [el('h2', {}, '空間'), check('空間を重ねる', view.spaces, (v) => { view.spaces = v; if (!v && selected && selected.space) selected = null; }),
         ...(view.spaces ? [el('ul', {}, ...parts.flatMap((p) => p.info.spaces).map((s) => el('li', {}, el('button', { type: 'button', 'aria-pressed': String(!!selected && selected.space === s), on: { click: () => select({ space: s }) } }, `${s.id}　${s.name}`))))] : [])] : []),
       ...(info.previous_version ? [el('h2', {}, `前の版との違い（この表示で${changed.length}件）`), check('色分けする', view.changes, (v) => { view.changes = v; }),
-        ...[...new Set(changed)].map((k) => el('div', { className: 'sr-row' }, el('span', { className: 'sr-key', style: `background:#${CHANGE[k].toString(16).padStart(6, '0')}` }), `${k} ${changed.filter((c) => c === k).length}`))] : []),
+        ...[...new Set(changed)].map((k) => el('div', { className: 'sr-row' }, el('span', { className: 'sr-key', style: `background:#${changeColor(k).toString(16).padStart(6, '0')}` }), `${k} ${changed.filter((c) => c === k).length}`))] : []),
       el('h2', {}, plain() ? '名前で探す' : 'IDで探す'),
       el('input', { type: 'text', placeholder: plain() ? '例：柱' : '例：C-111', 'aria-label': plain() ? '部材の名前' : '部材のID', 'data-k': 'id', on: { keydown: (e) => { if (e.key !== 'Enter') return; const f = find(e.target.value); if (f) select(f); else host.message(`この表示の中に、その${plain() ? '名前' : 'ID'}はありません。`); } } }),
       ...(plain() ? plainFile(info.standard) : [el('h2', {}, 'この版'),
