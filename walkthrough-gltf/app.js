@@ -829,8 +829,30 @@ function worldNormal(hit) {
   return _n.copy(hit.face.normal).applyMatrix3(_nm).normalize();
 }
 
-canvas.addEventListener('dblclick', (e) => {
-  if (!model || review.orbiting()) return;
+// To the floor that was pointed at: one click of the right button, or two quick taps where there is no such
+// button. The left button is for looking round and, in the shape review, for picking a member; two clicks of it
+// still work in the baked mode, where they pick nothing.
+const NO_BUTTON = /OculusBrowser/.test(navigator.userAgent); // a headset's controller on the flat page
+const byTouch = (e) => e.pointerType === 'touch' || e.pointerType === 'pen' || NO_BUTTON;
+const TAP = { ms: 350, px: 30, still: 4, finger: 12 }; // ms and px between two taps; px a mouse, or a finger, may slip in a click
+let press = null; let tapped = null; let touched = false;
+const walks = () => model && !renderer.xr.isPresenting && !review.orbiting();
+canvas.addEventListener('pointerdown', (e) => {
+  touched = byTouch(e); if (!e.isPrimary) { press = tapped = null; return; } // a second finger: not a tap
+  press = { id: e.pointerId, x: e.clientX, y: e.clientY, t: e.timeStamp };
+});
+canvas.addEventListener('pointermove', (e) => { if (press && press.id === e.pointerId && Math.hypot(e.clientX - press.x, e.clientY - press.y) > (touched ? TAP.finger : TAP.still)) press = null; });
+canvas.addEventListener('pointercancel', () => { press = tapped = null; });
+canvas.addEventListener('pointerup', (e) => {
+  const p = press; press = null; if (!p || p.id !== e.pointerId || !walks()) { tapped = null; return; }
+  if (e.button === 2) { if (!goTo(e)) showMessage('床を右クリックすると、その場所へ移ります。'); return; }
+  if (e.button !== 0 || !byTouch(e)) return;
+  if (e.timeStamp - p.t > TAP.ms) { tapped = null; return; }
+  if (tapped && p.t - tapped.t < TAP.ms && Math.hypot(e.clientX - tapped.x, e.clientY - tapped.y) < TAP.px) { const { t } = tapped; tapped = null; if (goTo(e)) review.untap(t); } else tapped = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+});
+canvas.addEventListener('contextmenu', (e) => { if (model) e.preventDefault(); });
+canvas.addEventListener('dblclick', (e) => { if (walks() && !touched && debug.kind === 'baked') goTo(e); });
+function goTo(e) {
   const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
   const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
@@ -838,8 +860,10 @@ canvas.addEventListener('dblclick', (e) => {
   if (hit && n && n.y > SPEC.floorNormalY && (debug.kind !== 'shape' || review.ground(hit.object))) {
     rig.position.set(hit.point.x, hit.point.y, hit.point.z);
     state.floorY = hit.point.y;
+    return true;
   }
-});
+  return false;
+}
 
 window.addEventListener('resize', () => {
   if (renderer.xr.isPresenting) return;

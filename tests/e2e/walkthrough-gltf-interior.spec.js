@@ -211,6 +211,63 @@ test('shutters: another floor keeps its own; off with ?off=shutters', async ({ p
   expect(await shutters(page)).toBe('SH-1 SH-2 SH-3');
 });
 
+test('shutters above each other without curtains: a copy goes with the frame it hangs from', async ({ page }) => {
+  await open(page, { shutters: [{ id: 'low', x: 2000, width: 2000, curtain: false, half: [2] }, { id: 'high', x: 2000, width: 2000, up: 3000, curtain: false, half: [2] }] });
+  const there = async () => (await visible(page)).split(' ').filter((x) => /^S[HP]-/.test(x)).join(' ');
+  await scene(page, '扉を開いた姿');
+  expect(await there()).toBe('SH-1 SH-2 SP-1 SP-2');
+  for (const [id, left] of [['high', 'SH-1 SH-2 SP-1'], ['low', 'SH-1 SH-2 SP-2']]) {
+    await page.locator('#sr [data-k="shutter"]').selectOption({ label: `1F　${id}` });
+    await button(page, '開放').click();
+    expect(await there()).toBe(left);
+    await button(page, 'シーンに戻す').click();
+  }
+});
+
+// ---- to a floor that is pointed at
+const pose = (page) => page.evaluate(() => { const p = window.__gw.pose(); return [p.x, p.y, p.z].map((v) => Math.round(v * 100) / 100); });
+const picked = (page) => page.evaluate(() => window.__gw.review.state().selected);
+const onScreen = (page, at) => page.evaluate((p) => { const c = window.__gw.review.camera(); c.updateMatrixWorld(); const v = new c.position.constructor(...p).project(c); return [((v.x + 1) / 2) * window.innerWidth, ((1 - v.y) / 2) * window.innerHeight]; }, at);
+const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+test('one click of the right button goes to the floor it points at; the left one only picks', async ({ page }) => {
+  const errors = await open(page, { places: { '1F': [3, 0, -1] } });
+  await button(page, '中を歩く').click();
+  const spot = await onScreen(page, [3, 0, -3]);
+  await page.mouse.dblclick(...spot); // picks (twice), stays
+  expect(await pose(page)).toEqual([3, 0, -1]);
+  expect(await picked(page)).not.toBe(null);
+  const was = await picked(page);
+  await page.mouse.move(...spot); await page.mouse.down({ button: 'right' }); await page.mouse.move(spot[0] + 40, spot[1], { steps: 4 }); await page.mouse.up({ button: 'right' }); // looks round
+  expect(await pose(page)).toEqual([3, 0, -1]);
+  const again = await onScreen(page, [3, 0, -3]);
+  await page.mouse.click(...again, { button: 'right' });
+  await expect.poll(async () => near(await pose(page), [3, 0, -3]), { timeout: 5000 }).toBeLessThan(0.1);
+  expect(await picked(page)).toEqual(was); // what was picked stays picked
+  await page.mouse.click(await page.evaluate(() => window.innerWidth / 2), 90, { button: 'right' }); // not a floor
+  await expect(page.locator('#gw-msg')).toContainText('床を右クリック');
+  expect(near(await pose(page), [3, 0, -3])).toBeLessThan(0.1);
+  expect(await page.evaluate(() => { const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true }); document.getElementById('gw-canvas').dispatchEvent(e); return e.defaultPrevented; })).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+test('two quick taps go there too, and leave nothing picked', async ({ page }) => {
+  await open(page, { places: { '1F': [3, 0, -1] } });
+  await button(page, '中を歩く').click();
+  const spot = await onScreen(page, [3, 0, -3]);
+  const tap = (times) => page.evaluate(([x, y, n]) => {
+    const c = document.getElementById('gw-canvas'); c.setPointerCapture = () => {}; // made here, not by a finger
+    for (let i = 0; i < n; i++) for (const type of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(type, { pointerId: 7, isPrimary: true, pointerType: 'touch', button: 0, clientX: x + i, clientY: y, bubbles: true }));
+  }, [...spot, times]);
+  await tap(1);
+  expect(await pose(page)).toEqual([3, 0, -1]);
+  expect(await picked(page)).not.toBe(null);
+  await page.evaluate(() => window.__gw.review.select(null)); await page.waitForTimeout(500);
+  await tap(2);
+  await expect.poll(async () => near(await pose(page), [3, 0, -3]), { timeout: 5000 }).toBeLessThan(0.1);
+  expect(await picked(page)).toBe(null);
+});
+
 // ---- how fine the room is drawn
 const quality = (page) => page.evaluate(() => window.__gw.review.quality());
 async function openRoom(page, { place = [4.3, 0, -4, -1.2], options, slow = 1e9 } = {}) {

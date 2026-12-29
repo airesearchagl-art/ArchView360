@@ -297,7 +297,7 @@ export function createShapeReview(host) {
     clearTimeout(capTimer); closeSpare(); quality?.free();
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
-    parts = []; selected = null; materials.clear(); extent = null; doors.clear(); shutters.clear(); held.clear();
+    parts = []; selected = null; taps = []; materials.clear(); extent = null; doors.clear(); shutters.clear(); held.clear();
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
     document.body.classList.remove('sr-on');
@@ -584,6 +584,7 @@ export function createShapeReview(host) {
 
   const touches = new Map();
   let press = null;
+  let taps = [];                     // the last two clicks: when, and what was selected before
   const orbiting = () => on && !walking && !host.xrActive();
   function pan(dx, dy) {
     const k = (2 * orbit.dist * Math.tan(THREE.MathUtils.degToRad(fovFor(orbit, (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight)) / 2))) / (canvas.clientHeight || window.innerHeight);
@@ -614,12 +615,11 @@ export function createShapeReview(host) {
   });
   const release = (e) => {
     touches.delete(e.pointerId);
-    if (on && press && !press.moved && e.type === 'pointerup' && e.button === 0) select(pickAt(e.clientX, e.clientY));
+    if (on && press && !press.moved && e.type === 'pointerup' && e.button === 0) { taps = [...taps, { was: selected, t: e.timeStamp }].slice(-2); select(pickAt(e.clientX, e.clientY)); }
     press = null;
   };
   canvas.addEventListener('pointerup', release);
   canvas.addEventListener('pointercancel', release);
-  canvas.addEventListener('contextmenu', (e) => { if (on) e.preventDefault(); });
   canvas.addEventListener('wheel', (e) => {
     if (!orbiting()) return;
     e.preventDefault();
@@ -884,6 +884,8 @@ export function createShapeReview(host) {
   return {
     material, attach, detach, camera, orbiting, addPart,
     drawn,
+    // Two quick taps meant "go there": what they picked, the first at the time t, is let go again.
+    untap(t) { const first = on && taps.find((k) => k.t >= t); taps = []; if (first) select(first.was); },
     // Something to stand on? The top of a leaf of an automatic door or of a curtain is not.
     ground: (o) => drawn(o) && !(uses('doors') && isLeaf(o)) && !(uses('shutters') && isCurtain(o)),
     // Once per frame, before it is drawn. eye: of whoever walks, in the world.
