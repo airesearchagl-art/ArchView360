@@ -249,6 +249,20 @@ test('one click of the right button goes to the floor it points at; the left one
   expect(errors).toEqual([]);
 });
 
+test('a click goes through what is switched off to the floor behind it', async ({ page }) => {
+  await open(page, { places: { '1F': [1.8, 0, -3] } }); // north of the table: 1 to 2.6 m, 1 to 1.8 m, 0.7 m high
+  await button(page, '中を歩く').click();
+  await page.evaluate(() => { window.__gw.review.camera().parent.parent.rotation.y = Math.PI; window.__gw.review.camera().rotation.x = -0.5; });
+  const spot = await onScreen(page, [1.8, 0.7, -1.6]);
+  await page.mouse.click(...spot, { button: 'right' });
+  await expect.poll(async () => (await pose(page))[1], { timeout: 5000 }).toBeCloseTo(0.7, 2); // on the table
+  await page.locator('#gw-reset').click();
+  await page.evaluate(() => { window.__gw.review.set({ hidden: ['家具'] }); window.__gw.review.camera().parent.parent.rotation.y = Math.PI; window.__gw.review.camera().rotation.x = -0.5; });
+  await page.mouse.click(...spot, { button: 'right' });
+  await expect.poll(async () => (await pose(page))[2], { timeout: 5000 }).toBeGreaterThan(-1.5);
+  expect((await pose(page))[1]).toBe(0);
+});
+
 test('two quick taps go there too, and leave nothing picked', async ({ page }) => {
   await open(page, { places: { '1F': [3, 0, -1] } });
   await button(page, '中を歩く').click();

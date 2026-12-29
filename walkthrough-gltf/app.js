@@ -854,7 +854,7 @@ canvas.addEventListener('dblclick', (e) => { if (walks() && !touched && debug.ki
 function goTo(e) {
   const ndc = new THREE.Vector2((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   raycaster.setFromCamera(ndc, camera); raycaster.far = 200;
-  const hit = raycaster.intersectObjects(floorMeshes.filter(review.drawn), false)[0];
+  const hit = raycaster.intersectObjects(floorMeshes.filter((o) => o.visible && review.drawn(o)), false)[0]; // what is switched off is not in the way
   const n = hit && worldNormal(hit);
   if (hit && n && n.y > SPEC.floorNormalY && (debug.kind !== 'shape' || review.ground(hit.object))) {
     rig.position.set(hit.point.x, hit.point.y, hit.point.z);
