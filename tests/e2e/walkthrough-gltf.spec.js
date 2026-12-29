@@ -85,18 +85,15 @@ test('one click of the right button, or two of the left, goes to that floor', as
   await open(page);
   await page.setInputFiles('#gw-input', FIXTURE);
   const p = (await waitLoaded(page)).pose;
-  const go = async (dz, ...click) => { // a spot of the floor on the screen, dz metres ahead of the start
+  // The room ends less than two metres ahead, so its floor is only seen by someone who looks down: 0.6 rad, a drag of 150.
+  const spot = (d) => [640, 450 * (1 + Math.tan(Math.atan(1.5 / d) - 0.6) / Math.tan((Math.PI * 35) / 180))]; // the floor d metres ahead, in a window of 1280 x 900
+  const gone = () => page.evaluate((q) => { const n = window.__gw.pose(); return Math.hypot(n.x - q.x, n.z - q.z); }, p);
+  for (const [d, act, options] of [[1.4, 'click', { button: 'right' }], [1.6, 'dblclick', {}]]) {
     await page.locator('#gw-reset').click();
-    const [spot, floor] = await page.evaluate(([q, d]) => {
-      const x = q.x - Math.sin(q.yaw) * d; const z = q.z - Math.cos(q.yaw) * d; const w = window.innerWidth; const h = window.innerHeight; const f = Math.tan(Math.PI * 35 / 180);
-      return [[w / 2, h / 2 + (1.5 / d / f) * (h / 2)], [x, z]];
-    }, [p, dz]);
-    await page.mouse[click[0]](...spot, click[1]);
-    return floor;
-  };
-  for (const [dz, ...click] of [[2.4, 'click', { button: 'right' }], [2.6, 'dblclick', {}]]) {
-    await go(dz, ...click);
-    await expect.poll(async () => { const q = await page.evaluate(() => window.__gw.pose()); return Math.hypot(q.x - p.x, q.z - p.z); }, { timeout: 5000 }).toBeGreaterThan(1.5);
+    await page.mouse.move(640, 500); await page.mouse.down(); await page.mouse.move(640, 350, { steps: 5 }); await page.mouse.up();
+    expect(await gone()).toBeLessThan(0.01);
+    await page.mouse[act](...spot(d), options);
+    await expect.poll(async () => Math.abs(await gone() - d), { timeout: 5000 }).toBeLessThan(0.05);
   }
   expect(await page.evaluate(() => { const e = new MouseEvent('contextmenu', { cancelable: true, bubbles: true }); document.getElementById('gw-canvas').dispatchEvent(e); return e.defaultPrevented; })).toBe(true);
 });
