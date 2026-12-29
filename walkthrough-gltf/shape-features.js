@@ -6,6 +6,7 @@
 
 const USED = {
   doors: true,                       // automatic doors that open for someone who walks (shape-doors.js)
+  shutters: true,                    // shutters up, down or away by hand (shape-shutters.js)
 };
 
 const off = new Set((new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('off') || '').split(','));

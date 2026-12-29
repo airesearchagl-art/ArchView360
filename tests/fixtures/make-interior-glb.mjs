@@ -1,6 +1,6 @@
 // Two marked floors of a fictional building with things that move or are switched inside:
-// automatic doors, the way walkthrough-gltf/shape-doors.js describes them. As a converter
-// writes them: glass, frame and lines of a leaf are nodes of their own with the same extras,
+// automatic doors, the way walkthrough-gltf/shape-doors.js describes them, and shutters
+// (shape-shutters.js). As a converter writes them: glass, frame and lines of a leaf are nodes of their own with the same extras,
 // and the open leaf is a second copy that only some views show. The rooms are 4 m high.
 import { box, pack } from './make-standard-glb.mjs';
 import { store } from './make-shared-glb.mjs';
@@ -12,8 +12,9 @@ export const SCENES = [ // view 0 is as exported, scene n is view n + 1
   { name: '扉を閉じた姿', shows: true, levels: ['1F'], camera: null },
   { name: '扉を開いた姿', shows: true, levels: ['1F'], camera: null },
   { name: '視点だけ', shows: false, levels: [], camera: { eye: [3000, 1000, 1500], target: [3000, 4000, 1500], up: [0, 0, 1], fov: 60, height: null, aspect: 0 } },
+  { name: 'シャッターを閉じた姿', shows: true, levels: ['1F'], camera: null },
 ];
-const SHUT = [0, 1]; const OPEN = [2];
+const SHUT = [0, 1, 4]; const OPEN = [2];
 const y = ([a, b, c]) => [a / 1000, c / 1000, b === 0 ? 0 : -b / 1000]; // a place or a direction: mm, Z up -> the metres of glTF
 
 // The doors, mm. leaves: [name, x, y, width, depth, slide]; a leaf is 2100 high.
@@ -26,11 +27,17 @@ export const DOORS = {
   '2F': [{ id: 'd01', at: [3000, 4000, FLOOR], leaves: [['left', 2100, 3980, 900, 40, [-850, 0, 0]], ['right', 3000, 3980, 900, 40, [850, 0, 0]]] }], // the same ID on another floor
 };
 
-// change(extras, what): last word on the extras of a node of a door, for broken files.
-export function interiorGlb(level, { doors = DOORS[level], scenes = SCENES, change = (e) => e, tagged = false } = {}) {
+// The shutters, mm: the frame above the opening, the curtain below it. half: the views that show a copy that is half down. up: how much higher it hangs. down: the views that show the curtain.
+export const SHUTTERS = {
+  '1F': [{ id: 's01', x: 2000, width: 2000 }, { id: 's02', x: 5000, width: 2000 }, { id: 's03', x: 8000, width: 1200, curtain: false }],
+  '2F': [{ id: 's01', x: 2000, width: 2000 }],
+};
+const DOWN = [4];
+
+// shutters, keys: false writes the shutters as before they had an ID. change(extras, what): last word on the extras of a node of a door, for broken files.
+export function interiorGlb(level, { doors = DOORS[level], shutters = SHUTTERS[level], keys = true, scenes = SCENES, change = (e) => e } = {}) {
   const { nodes, solid, wire, file } = store(); const z = level === '1F' ? 0 : FLOOR;
   const members = []; const inner = [];
-  const category = (c) => (tagged ? { category: c, group: 0 } : { category: c });
   const put = (id, c, boxes, material, extras = {}, more = {}) => { // -> the member
     const i = members.push({ id, category: c, level, bbox_mm: [0, 1].map((k) => [0, 1, 2].map((a) => (k ? Math.max : Math.min)(...boxes.map((b) => b[a] + (k ? b[a + 3] : 0))))), ...more }) - 1;
     const { mesh, spans } = solid(boxes.map((b) => box(...b)), material);
@@ -54,6 +61,13 @@ export function interiorGlb(level, { doors = DOORS[level], scenes = SCENES, chan
         if (d.turned) inner.push([from, nodes.length]);
       }
     }
+  });
+  shutters.forEach((s, n) => {
+    const h = z + (s.up || 0);
+    const say = (role) => change(keys ? { shutter: { v: 1, id: s.id, role } } : {}, { shutter: s, role });
+    put(`SH-${n + 1}`, 'シャッター', [[s.x - 100, 7850, h + 2400, s.width + 200, 150, 300]], 0, say('frame'));
+    if (s.curtain !== false) put(`SC-${n + 1}`, 'シャッター幕', [[s.x, 7900, h, s.width, 30, 2400]], 1, { ...say('curtain'), scenes: DOWN }, { scenes: DOWN });
+    if (s.half) put(`SP-${n + 1}`, 'シャッター幕', [[s.x, 7900, h + 1200, s.width, 30, 1200]], 1, { scenes: s.half }, { scenes: s.half }); // half down, as a copy that says nothing of itself
   });
   const shc = { format: 'shc-model/1', level, version: 'test', source_sha256: '記載なし', previous_version: null, levels: LEVELS, unit: 'mm', references: {}, members, removed: [], spaces: [], scenes };
   const buf = file(shc, [[0.62, 0.62, 0.6], [0.45, 0.3, 0.18], [0.55, 0.75, 0.8]]);
