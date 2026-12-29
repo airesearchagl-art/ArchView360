@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ArchView360 - 360°パノラマビューワー</title>
-  <link rel="stylesheet" href="style.css?v=20260720b" />
+  <link rel="stylesheet" href="style.css?v=20261229b" />
 </head>
 <body>
   <header class="header">
@@ -35,50 +35,47 @@
 
     <!-- ===== アップロード画面 ===== -->
     <section id="upload-section" class="upload-section">
-      <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="パノラマ画像をアップロード">
+      <div id="drop-zone" class="drop-zone" role="button" tabindex="0" aria-label="ファイルを開く（パノラマ画像・ZIP・3Dモデル）">
         <div class="drop-zone-content">
-          <div class="drop-icon">🖼️</div>
-          <p class="drop-title">パノラマ画像をドラッグ＆ドロップ</p>
-          <p class="drop-sub-hint">設定JSON（.json）をドロップするとプロジェクトを復元できます</p>
-          <p class="drop-sub">または</p>
+          <div class="drop-icon">📥</div>
+          <p class="drop-title">ファイルをここにドロップ</p>
+          <ul class="drop-kinds" aria-label="落とせるファイルと、開く画面">
+            <li><span class="drop-kind-icon" aria-hidden="true">🖼️</span><span class="drop-kind-what">パノラマ画像</span><span class="drop-kind-how">360°ビューアで開く</span></li>
+            <li><span class="drop-kind-icon" aria-hidden="true">📦</span><span class="drop-kind-what">ZIP</span><span class="drop-kind-how">中身に合わせて開く（パノラマの案件／3Dモデル）</span></li>
+            <li><span class="drop-kind-icon" aria-hidden="true">🧊</span><span class="drop-kind-what">3Dモデル（GLB）</span><span class="drop-kind-how">3Dビューアで開く（別のタブ）</span></li>
+          </ul>
           <label class="btn btn-primary" for="file-input">ファイルを選択</label>
-          <p class="drop-hint">JPEG / PNG / WebP ・ 推奨サイズ：4096×2048（2:1 正距円筒図法）・ 複数ファイル同時選択可</p>
+          <p class="drop-hint">パノラマ：JPEG・PNG・WebP（推奨 4096×2048、2:1 正距円筒図法）。設定JSONも落とせます。複数を同時に選べます</p>
         </div>
       </div>
-      <!-- 設定JSONから開く -->
+      <!-- ほかの開き方：設定JSON、ZIP、3Dビューア（別のタブ。この画面の状態はそのまま残る） -->
       <div class="json-open-card">
-        <div class="json-open-or">または</div>
-        <div class="json-open-content">
-          <span class="json-open-icon">📂</span>
-          <div class="json-open-text">
-            <p class="json-open-title">設定JSONからプロジェクトを開く</p>
-            <p class="json-open-desc">JSON + 画像ファイル一式があれば別環境でもプロジェクトを完全復元できます。JSONと画像を一緒にドロップすると自動マッチングします</p>
+        <div class="json-open-or">ほかの開き方</div>
+        <div class="open-ways">
+          <div class="open-way">
+            <span class="json-open-icon" aria-hidden="true">📂</span>
+            <div class="json-open-text">
+              <p class="json-open-title">設定JSONから</p>
+              <p class="json-open-desc">JSONと画像ファイルで、案件を復元します</p>
+            </div>
+            <button id="open-json-btn" class="btn btn-secondary">設定JSONを開く</button>
           </div>
-          <button id="open-json-btn" class="btn btn-secondary">設定JSONを開く</button>
-        </div>
-      </div>
-      <!-- プロジェクトZIPから開く (v2.12) -->
-      <div class="json-open-card">
-        <div class="json-open-or">または</div>
-        <div class="json-open-content">
-          <span class="json-open-icon">📦</span>
-          <div class="json-open-text">
-            <p class="json-open-title">プロジェクトZIPを開く</p>
-            <p class="json-open-desc">プロジェクトZIPを読み込むと、画像・平面図・設定をまとめて復元できます。画像をドロップ／設定JSONをドロップ／プロジェクトZIPをドロップのいずれにも対応しています。</p>
+          <div class="open-way">
+            <span class="json-open-icon" aria-hidden="true">📦</span>
+            <div class="json-open-text">
+              <p class="json-open-title">ZIPから</p>
+              <p class="json-open-desc">パノラマの案件のZIPは案件を、3DモデルのZIPは3Dモデルを開きます</p>
+            </div>
+            <button id="open-zip-btn" class="btn btn-secondary">ZIPを開く</button>
           </div>
-          <button id="open-zip-btn" class="btn btn-secondary">プロジェクトZIPを開く</button>
-        </div>
-      </div>
-      <!-- 3Dモデル（GLB）は別ページ。別タブで開くので、この画面の状態はそのまま残る -->
-      <div class="json-open-card">
-        <div class="json-open-or">または</div>
-        <div class="json-open-content" style="flex-wrap:wrap">
-          <span class="json-open-icon">🧊</span>
-          <div class="json-open-text" style="flex:1 1 200px">
-            <p class="json-open-title">3Dモデル（GLB）を開く</p>
-            <p class="json-open-desc">SketchUpなどで書き出した3Dモデルを、回転・断面で確認したり、中を歩いたりできます（VR対応）。別のタブで開き、GLBファイルはそこで選びます。</p>
+          <div class="open-way">
+            <span class="json-open-icon" aria-hidden="true">🧊</span>
+            <div class="json-open-text">
+              <p class="json-open-title">3Dビューアを先に開く</p>
+              <p class="json-open-desc">GLB・ZIPを回転・断面で確認したり、中を歩いたりできます（VR対応）。<a href="/docs/3d-model-zip.html" target="_blank" rel="noopener">SketchUpやAIで作ったモデルを開くには</a></p>
+            </div>
+            <a id="open-glb-viewer-link" class="btn btn-secondary" href="/walkthrough-gltf.html" target="_blank" rel="noopener" title="3Dビューアを別のタブで開きます">3Dビューアを開く</a>
           </div>
-          <a id="open-glb-viewer-link" class="btn btn-secondary" href="/walkthrough-gltf.html" target="_blank" rel="noopener" title="3Dビューアを別のタブで開きます">3Dビューアを開く</a>
         </div>
       </div>
       <div class="usage-card">
@@ -187,6 +184,19 @@
           </div>
         </div>
 
+        <!-- 3Dモデル（GLB）の組。ZIPにも入る。「歩いて見る」で3Dビューアを別のタブで開く -->
+        <div id="model-section" class="floorplan-section model-section" style="display:none">
+          <div class="floorplan-section-hd">
+            <span class="floorplan-section-title">3Dモデル</span>
+            <button id="model-add-btn" type="button" class="sidebar-btn editor-only" title="3Dモデル（GLB）の組を足します">＋ 追加</button>
+          </div>
+          <div id="model-list-el" class="floorplan-list-el"></div>
+          <div id="model-empty-msg" class="floorplan-empty-msg">
+            <p>3Dモデルがありません</p>
+            <p class="floorplan-empty-hint editor-only">「＋ 追加」で glb を選ぶと、ここから歩いて見られます</p>
+          </div>
+        </div>
+
         <!-- 比較セット一覧 (常時表示) -->
         <div id="compare-sets-panel" class="compare-sets-panel">
           <div class="compare-sets-hd">
@@ -268,6 +278,9 @@
           <span class="vr-note-badge" title="VRモードはMeta Quest BrowserなどのWebXR対応ブラウザ向けです。PC画面拡張や通常モニター表示ではVR表示にならない場合があります。">ⓘ</span>
           <button id="observer-btn" class="toolbar-btn" data-action="observer" title="VR体験者の現在位置・視線方向をFloorMap上で確認します（Observer Mode）">
             <span class="btn-icon">👁</span><span class="btn-label">Observer</span>
+          </button>
+          <button id="walk-btn" class="toolbar-btn" style="display:none" title="この案件の3Dモデル（GLB）を、3Dビューアの別のタブで歩いて見ます">
+            <span class="btn-icon">🚶</span><span class="btn-label">歩いて見る</span>
           </button>
 
           <div class="tb-sep"></div>
@@ -527,10 +540,11 @@
 
   <script type="module" src="vendor/three-global.js"></script>
   <script src="vendor/jszip.min.js"></script>
-  <input type="file" id="file-input"          accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
+  <script src="walkthrough-gltf/zip3d.js?v=20261229b"></script>
+  <input type="file" id="file-input"          accept="image/jpeg,image/png,image/webp,.json,application/json,.zip,application/zip,.glb,model/gltf-binary" multiple class="visually-hidden" />
   <input type="file" id="floorplan-input"     accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
   <input type="file" id="json-import-input"   accept=".json,application/json"          class="visually-hidden" />
-  <input type="file" id="import-images-input" accept="image/jpeg,image/png,image/webp" multiple class="visually-hidden" />
+  <input type="file" id="import-images-input" accept="image/jpeg,image/png,image/webp,.glb,model/gltf-binary" multiple class="visually-hidden" />
   <input type="file" id="replace-scene-input" accept="image/jpeg,image/png,image/webp" class="visually-hidden" />
   <input type="file" id="zip-import-input"    accept=".zip,application/zip,application/x-zip-compressed" class="visually-hidden" />
 
@@ -707,6 +721,6 @@
   <!-- VR Debug Log: on-screen input state (v2.15). Local-only, never persisted. -->
   <pre id="vr-debug-log" class="vr-debug-log" style="display:none" aria-label="VR Debug Log"></pre>
 
-  <script src="script.js?v=20260720c" defer></script>
+  <script src="script.js?v=20261229b" defer></script>
 </body>
 </html>

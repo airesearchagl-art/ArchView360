@@ -34,6 +34,10 @@ import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
 import { createShapeReview, seeThrough, shapeInfo } from './shape-review.js';
 import { NotReadable, floorOf, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
+import { acceptHandoff } from './handoff.js';
+import './zip3d.js'; // sets globalThis.AV360Zip3D (the panorama page loads the same file as a classic script)
+
+const Zip3D = globalThis.AV360Zip3D;
 
 const SPEC = Object.freeze({
   eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
@@ -56,7 +60,7 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('gw-canvas');
 const ui = {
   input: $('gw-input'), mode: $('gw-mode'), floors: $('gw-floors'), reset: $('gw-reset'), saveStart: $('gw-save-start'), vr: $('gw-vr'),
-  drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'), home: $('gw-home'),
+  drop: $('gw-drop'), stats: $('gw-stats'), msg: $('gw-msg'), home: $('gw-home'), saveZip: $('gw-save-zip'), title: $('gw-title'),
 };
 if (window.SHC_PACKAGE && ui.home) ui.home.hidden = true; // the offline package has no top page
 
@@ -616,11 +620,80 @@ function setFloorFiles(entries) {
 }
 
 let reading = Promise.resolve(); // files picked one after the other are taken in that order
+let modelTitle = ''; // the set's name (a ZIP, the panorama page), for 「ZIPで保存」
+function showTitle(name) {
+  modelTitle = name || '';
+  if (ui.title && !window.SHC_PACKAGE) ui.title.textContent = modelTitle ? `3Dモデル：${modelTitle}` : '3Dモデルビューア';
+}
+// The page's HTML keeps its old title words, which skp-html-converter's offline build
+// replaces with its own; on this site the bar says 3Dモデルビューア.
+showTitle('');
+const failedReading = (err) => { debug.loading = false; debug.error = String(err && err.message || err); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); };
+
+// A ZIP of 3D models (zip3d.js, docs/3d-model-zip.html). One set opens at once;
+// several are listed to choose from. A panorama project ZIP opens its 3D sets.
+function openZip(zip) {
+  debug.zip = { name: zip.name, loading: true };
+  reading = reading.then(async () => {
+    let info;
+    try { info = await Zip3D.inspect(zip); } catch (err) { debug.zip = { name: zip.name, error: err.message }; showMessage(`ZIPを開けませんでした: ${err.message}`, true, 0); return; }
+    const notes = [...info.notes];
+    if (info.missing.length) notes.push(`ZIPに無いファイル: ${info.missing.join(', ')}`);
+    debug.zip = { name: zip.name, kind: info.kind, sets: info.sets.map((x) => ({ name: x.name, mode: x.mode, files: x.entries.length })) };
+    if (!info.sets.length) {
+      showMessage(info.kind === 'project'
+        ? 'このZIPはパノラマの案件で、3Dモデルは入っていません。ArchView360のトップで開いてください。'
+        : 'このZIPには3Dモデル（.glb）が見つかりませんでした。', true, 0);
+      return;
+    }
+    if (notes.length) showMessage(notes.join(' '), true, 8000);
+    if (info.sets.length === 1) await openZipSet(zip, info.sets[0]);
+    else chooseSet(zip, info);
+  }).catch(failedReading);
+}
+async function openZipSet(zip, set) {
+  hideSets();
+  const got = await Zip3D.setFiles(zip, set);
+  if (got.failed.length) showMessage(`読めなかったファイル: ${got.failed.join(', ')}`, true, 8000);
+  if (!got.files.length) return;
+  ui.mode.value = set.mode; showTitle(set.name);
+  floors = []; // a set from a ZIP replaces what was open
+  setGlbs(got.files);
+}
+let setsEl = null;
+function hideSets() { if (setsEl) setsEl.hidden = true; }
+function chooseSet(zip, info) {
+  if (!setsEl) {
+    setsEl = document.createElement('div'); setsEl.id = 'gw-sets'; setsEl.setAttribute('role', 'dialog'); setsEl.setAttribute('aria-label', '歩く組を選ぶ');
+    document.body.appendChild(setsEl);
+  }
+  const h = document.createElement('p'); h.className = 'gw-sets-title'; h.textContent = `${info.name}：歩く組を選んでください`;
+  const list = info.sets.map((x, i) => {
+    const b = document.createElement('button'); b.type = 'button'; b.dataset.set = String(i);
+    b.textContent = `🚶 ${x.name}（${x.entries.length} ファイル）`;
+    b.addEventListener('click', () => { reading = reading.then(() => openZipSet(zip, x)).catch(failedReading); });
+    return b;
+  });
+  const close = document.createElement('button'); close.type = 'button'; close.className = 'gw-sets-close'; close.textContent = '閉じる';
+  close.addEventListener('click', () => { hideSets(); if (!floors.length) ui.drop.classList.remove('gw-hidden'); });
+  setsEl.replaceChildren(h, ...list, close);
+  setsEl.onkeydown = (e) => { if (e.key === 'Escape') close.click(); };
+  setsEl.hidden = false; ui.drop.classList.add('gw-hidden');
+  list[0].focus();
+}
+
 function setFiles(fileList) {
+  const all = [...(fileList || [])];
+  const zip = all.find((f) => /\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed');
+  if (zip) { openZip(zip); return; }
+  if (all.some((f) => /\.glb$/i.test(f.name))) { hideSets(); showTitle(''); } // loose glbs: no set name of a ZIP
+  setGlbs(all);
+}
+function setGlbs(fileList) {
   const files = [...(fileList || [])];
   const glbs = files.filter((f) => /\.glb$/i.test(f.name));
   if (!glbs.length) {
-    if (files.length) showMessage('glb ファイル（1つのファイルにまとまった glTF）を選んでください。', true);
+    if (files.length) showMessage('glb ファイル（1つのファイルにまとまった glTF）か、glb を入れた ZIP を選んでください。', true);
     return;
   }
   debug.loading = true; debug.loaded = false; debug.error = null;
@@ -733,6 +806,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     if (shape && floors.length > 1) await weighFloors();
     if (shape) review.attach(shape, gltf.scene, switching?.label); else review.leave();
     ui.reset.disabled = false; ui.saveStart.disabled = false;
+    if (ui.saveZip) ui.saveZip.hidden = !canSaveZip();
     debug.loaded = true;
     if (blockedUris.length) showMessage(`読み込みました: ${what}${blockedNote()}`, true, 8000);
     else if (note) showMessage(`読み込みました: ${what}${note}`, true, 8000);
@@ -744,6 +818,7 @@ async function loadArrayBuffer(buf, name, size, useHash) {
     debug.error = String(err && err.message || err);
     ui.drop.classList.remove('gw-hidden');
     ui.reset.disabled = true; ui.saveStart.disabled = true;
+    if (ui.saveZip) ui.saveZip.hidden = true;
     showMessage(`読み込めませんでした: ${debug.error}${blockedNote()}`, true, 0);
     return false;
   }
@@ -760,6 +835,34 @@ window.addEventListener('drop', (e) => {
   e.preventDefault(); ui.drop.classList.remove('gw-over');
   setFiles(e.dataTransfer?.files);
 });
+
+// 「ZIPで保存」: the glbs open now, as a 3D model ZIP (docs/3d-model-zip.html), made
+// here in the browser: the files stay in the ZIP as they are (stored, no copy).
+// Only files opened here can be saved (not the offline package's, not ?src=).
+function canSaveZip() {
+  if (window.SHC_PACKAGE || !Zip3D || !floors.length) return false;
+  return floors.every((f) => { const o = f.from || f; return !!(o.file && typeof o.file.name === 'string' && typeof o.file.slice === 'function'); });
+}
+async function saveZip() {
+  if (!canSaveZip()) return;
+  const originals = [...new Set(floors.map((f) => f.from || f))];
+  const floorInName = (n) => /(?:^|[^A-Za-z0-9])B?\d{1,3}F(?![A-Za-z0-9])/i.test(n.replace(/\.glb$/i, ''));
+  const name = modelTitle || (originals[0].file.name.replace(/\.glb$/i, '').replace(/[_\- ]?B?\d{1,3}F$/i, '') || '3Dモデル');
+  const files = originals.map((f) => ({ file: f.file, label: !floorInName(f.file.name) && !f.id && originals.length > 1 ? f.label : undefined }));
+  ui.saveZip.disabled = true; showMessage('ZIPを作っています…', false, 0);
+  try {
+    const blob = await Zip3D.makeZip({ name, sets: [{ name, mode: ui.mode.value, files }] });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = `${name.replace(/[\\/:*?"<>|]/g, '_')}.zip`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    debug.savedZip = { name: a.download, size: blob.size, files: files.length };
+    showMessage(`ZIPを保存しました: ${a.download}（${(blob.size / 1048576).toFixed(1)} MB）。ArchView360のトップや、この画面に落とすと開けます`);
+  } catch (err) {
+    showMessage(`ZIPを作れませんでした: ${err.message}`, true, 0);
+  } finally { ui.saveZip.disabled = false; }
+}
+if (ui.saveZip) ui.saveZip.addEventListener('click', saveZip);
 
 // ?src=relative/path.glb — files on this site only (used by tests). The check is
 // made on the URL as the browser resolves it, not on the text: '/\host', '\\host',
@@ -783,6 +886,16 @@ window.addEventListener('drop', (e) => {
     });
   }).catch((e) => { debug.error = String(e.message || e); showMessage(`読み込めませんでした: ${debug.error}`, true, 0); });
 })();
+
+// ?from=project — glb files handed over by the panorama page (handoff.js).
+if (!window.SHC_PACKAGE) {
+  debug.handoff = null;
+  const listening = acceptHandoff({
+    onFiles: (files, mode, name) => { ui.mode.value = mode; showTitle(name); debug.handoff = { mode, name, files: files.length }; setGlbs(files); },
+    onError: (text) => { debug.handoff = { error: text }; showMessage(text, true, 0); },
+  });
+  if (listening && debug.handoff === null) debug.handoff = 'waiting';
+}
 
 ui.reset.addEventListener('click', () => { if (startPose) applyPose(startPose); });
 ui.saveStart.addEventListener('click', () => {

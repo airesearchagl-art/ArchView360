@@ -29,7 +29,21 @@
 ├─ floorplans/
 │   ├─ 1F.jpg
 │   └─ 2F.jpg
+├─ models/            ← 3Dモデル（GLB）。組ごとのフォルダに、圧縮せずに入ります
+│   └─ m_1a2b3c/
+│       ├─ office_1F.glb
+│       └─ office_2F.glb
 └─ README.txt</code></pre>
+
+    <h3>3Dモデル（GLB）</h3>
+    <ul>
+      <li>Editorの横のパネル「3Dモデル」の「＋ 追加」で glb を選ぶと、1つの組になります。名前に 1F・2F… を含む glb は「＋ 階」で1つずつ足せます（Quest 3 は1つずつしか選べないため）。組は何組でも持てます（例：焼き込みと形状確認）。</li>
+      <li>組ごとに「開き方」（自動・形状確認・焼き込みを歩く）を選べます。名前はダブルクリックで変えられます。追加・削除・名前・開き方は元に戻せます。</li>
+      <li>「🚶 歩いて見る」で、3Dビューアが別のタブで開き、その組の glb がそのまま表示されます。Viewer と閲覧専用ページ（viewer.html）でも使えます（組は変えられません）。</li>
+      <li>1つの glb は 300 MB まで。ZIPは書き出す前に大きさを確かめ、1 GB を超えると確認し、2 GB を超えると書き出しません。</li>
+      <li>設定JSONには、組の名前・開き方・ファイル名・大きさだけが入ります。JSONから開くときは、同じ名前の glb も一緒に選んでください。選ばなかった glb は、組の欄に「○件が無い」と出ます。</li>
+      <li>3Dモデルの入ったZIPを古い版で開くと、3Dモデルだけが無視されます。その版で書き出し直すと3Dモデルは入りません。</li>
+    </ul>
 
     <h3>使い分け</h3>
     <table class="m-table">
@@ -47,7 +61,7 @@
     <ol>
       <li>初期画面の「プロジェクトZIPを開く」ボタン、またはドロップゾーンへ <code>.zip</code> ファイルをドラッグ＆ドロップします。</li>
       <li>ビューア画面が表示されている状態でも、画面上に <code>.zip</code> をドラッグ＆ドロップすれば読み込めます。</li>
-      <li>ZIP内の <code>project.json</code> が自動検出され、<code>panoramas/</code>・<code>floorplans/</code> 内の画像がファイル名で自動照合・復元されます。</li>
+      <li>ZIP内の <code>project.json</code> が自動検出され、<code>panoramas/</code>・<code>floorplans/</code> 内の画像がファイル名で自動照合・復元されます。<code>models/</code> の3Dモデルは組ごとに戻ります（ZIP全体を読み込まずに、glb の部分だけを使います）。</li>
       <li>シーン・FloorMap・マーカー・グループ・比較セット・プロジェクト情報がすべて復元されます。</li>
       <li>ZIP内に対応する画像が見つからない場合は、その分だけ復元されず、不足ファイル名がトースト通知で表示されます（可能な範囲で復元）。</li>
     </ol>
@@ -55,7 +69,7 @@
     <h3>ZIPの書き出し方</h3>
     <ol>
       <li>上部ツールバーの「📦 パッケージ書き出し」ボタンをクリックします。</li>
-      <li>現在のプロジェクト設定（project.json）、読み込み済みのパノラマ画像（panoramas/）、平面図画像（floorplans/）、README.txt がまとめてZIP化されダウンロードされます。</li>
+      <li>現在のプロジェクト設定（project.json）、読み込み済みのパノラマ画像（panoramas/）、平面図画像（floorplans/）、3Dモデル（models/）、README.txt がまとめてZIP化されダウンロードされます。</li>
       <li>ファイル名は <code>ArchView360_Project_YYYYMMDD_HHMM.zip</code> 形式です。</li>
     </ol>
 
@@ -104,7 +118,7 @@
 
     <div class="m-pager">
       <a href="/docs/compare.html">← 比較モード</a>
-      <a href="/docs/shortcuts.html">次へ：キーボードショートカット →</a>
+      <a href="/docs/3d-model-zip.html">次へ：3Dモデルを開く・ZIP →</a>
     </div>
   </main>
 </div>
