@@ -49,7 +49,7 @@ export function* softNormals(geo, scale = 1) {
     const ux = P[b] - P[a]; const uy = P[b + 1] - P[a + 1]; const uz = P[b + 2] - P[a + 2]; const vx = P[c] - P[a]; const vy = P[c + 1] - P[a + 1]; const vz = P[c + 2] - P[a + 2];
     let x = uy * vz - uz * vy; let y = uz * vx - ux * vz; let z = ux * vy - uy * vx; const l = Math.hypot(x, y, z); if (!(l > 1e-14)) continue; x /= l; y /= l; z /= l;
     F[t * 3] = x; F[t * 3 + 1] = y; F[t * 3 + 2] = z; let s = 0;
-    for (let k = 0; k < 3; k++) { const i = idx[t * 3 + k]; const d = x * nor.getX(i) + y * nor.getY(i) + z * nor.getZ(i); const q = d > 0.9995 ? 1 : d < -0.9995 ? -1 : 0; if (!q || (k && q !== s)) { s = 0; break; } s = q; }
+    for (let k = 0; k < 3; k++) { const i = idx[t * 3 + k]; const p = nor.getX(i); const r = nor.getY(i); const w = nor.getZ(i); const d = (x * p + y * r + z * w) / (Math.hypot(p, r, w) || 1); const q = d > 0.9995 ? 1 : d < -0.9995 ? -1 : 0; if (!q || (k && q !== s)) { s = 0; break; } s = q; }
     side[t] = s; if (s) any++;
   }
   if (any < 3) return null;

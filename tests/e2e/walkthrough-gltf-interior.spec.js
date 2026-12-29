@@ -363,10 +363,15 @@ test('quality: high: what is round is lit as round, everything else and every ot
 });
 
 test('quality: no more is held after going through the modes and opening the file again', async ({ page }) => {
+  await page.addInitScript(() => { // what the page itself holds: three.js does not count buffers
+    window.__buffers = 0; const gl = WebGL2RenderingContext.prototype; const { createBuffer, deleteBuffer } = gl;
+    gl.createBuffer = function () { window.__buffers++; return createBuffer.call(this); };
+    gl.deleteBuffer = function (b) { if (b) window.__buffers--; return deleteBuffer.call(this, b); };
+  });
   await openRoom(page);
   await button(page, '中を歩く').click();
   const frames = (n) => page.evaluate((k) => new Promise((done) => { const f = () => (k-- > 0 ? requestAnimationFrame(f) : done()); f(); }), n);
-  const round = async () => { for (const m of ['標準', '高精細', '軽量']) { await button(page, m).click(); await frames(3); } return page.evaluate(() => window.__gw.memory()); };
+  const round = async () => { for (const m of ['標準', '高精細', '軽量']) { await button(page, m).click(); await frames(3); if (m === '高精細') await expect.poll(async () => (await quality(page)).round, { timeout: 30000 }).toBe(6); } return page.evaluate(() => ({ ...window.__gw.memory(), buffers: window.__buffers })); };
   await round(); const first = await round();
   expect(await round()).toEqual(first);
 });

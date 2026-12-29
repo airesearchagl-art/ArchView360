@@ -408,7 +408,7 @@ export function createShapeReview(host) {
     if (selected && selected.group !== undefined) lay(groupMeshes(selected.part, overlay(PICK, 0.65)));
     else if (selected && selected.part && shown(selected.part, selected.part.info.members[selected.index])) lay(memberMesh(selected.part, selected.index, overlay(PICK, 0.65)));
     cuts = [null, null, null]; // the shown categories may have changed
-    quality?.touch();
+    quality?.changed();
     applySection();
   }
 

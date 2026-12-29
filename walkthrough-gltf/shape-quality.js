@@ -171,14 +171,17 @@ export function createQuality(host) {
     const by = new Map(); for (const o of meshes()) if (o.isMesh && o.geometry.index) { if (!by.has(o.geometry)) by.set(o.geometry, []); by.get(o.geometry).push(o); }
     for (const [geo, list] of [...by].sort((a, b) => a[0].index.count - b[0].index.count)) {
       if (!geo.attributes.round4 && !even.has(geo)) {
-        const m = list[0]; m.updateWorldMatrix(true, false); const soft = yield* softNormals(geo, m.matrixWorld.getMaxScaleOnAxis());
-        if (soft) geo.setAttribute('round4', new THREE.BufferAttribute(soft, 4, true)); else even.add(geo);
+        const m = list[0]; m.updateWorldMatrix(true, false); let soft = null;
+        try { soft = yield* softNormals(geo, m.matrixWorld.getMaxScaleOnAxis()); } catch (e) { console.warn('shape-quality: round', e); } // no memory for it: as the file says
+        if (soft) { const a = new THREE.BufferAttribute(soft, 4, true); a.onUploadCallback = () => { a.box = gl.getParameter(gl.ARRAY_BUFFER_BINDING); }; geo.setAttribute('round4', a); } else even.add(geo);
       }
       if (geo.attributes.round4) { for (const o of list) for (const f of [].concat(o.material)) if (back.has(f) && f.defines.ROUND === undefined) { f.defines.ROUND = ''; f.needsUpdate = true; } dirty = true; }
     }
   }
   function round(on) { work = on ? rounding() : null; if (!on) for (const f of fine.values()) if (f.defines.ROUND !== undefined) { delete f.defines.ROUND; f.needsUpdate = true; } }
-  function unround() { work = null; for (const o of meshes()) if (o.isMesh) o.geometry.deleteAttribute('round4'); }
+  function unround() { // an attribute that is taken away is not freed by three.js
+    work = null; for (const o of meshes()) { const a = o.isMesh && o.geometry.attributes.round4; if (!a) continue; if (a.box) { gl.deleteBuffer(a.box); a.box = null; } o.geometry.deleteAttribute('round4'); }
+  }
   // Pictures sharper at a low angle: a setting of the picture on the graphics card, so it is not sent again.
   const ext = gl.getExtension('EXT_texture_filter_anisotropic');
   function sharpen(on) {
@@ -270,20 +273,26 @@ export function createQuality(host) {
     }
     return [...found.values()].filter((p) => p.area > 0.15).map((p) => {
       p.faces = [...p.by].map(([o, list]) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', o.geometry.attributes.position); g.setIndex(list); if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere(); g.boundingSphere = o.geometry.boundingSphere; const m = new THREE.Mesh(g); m.matrixAutoUpdate = false; m.frustumCulled = false; m.userData.of = o; return m; });
-      const box = new THREE.Box3(); const v = new THREE.Vector3(); for (const [o, list] of p.by) for (const i of list) box.expandByPoint(v.fromBufferAttribute(o.geometry.attributes.position, i).applyMatrix4(o.matrixWorld));
-      p.box = box; delete p.by; return p;
+      const v = new THREE.Vector3(); p.faces.forEach((m, k) => { const [o, list] = [...p.by][k]; m.userData.box = new THREE.Box3(); for (const i of list) m.userData.box.expandByPoint(v.fromBufferAttribute(o.geometry.attributes.position, i)); m.userData.at = null; });
+      p.box = new THREE.Box3(); delete p.by; return place(p);
     });
+  }
+  // Where it is now: the glass of an automatic door moves.
+  function place(p) {
+    if (p.faces.every((m) => m.userData.at?.equals(m.userData.of.matrixWorld))) return p;
+    p.box.makeEmpty(); const b = new THREE.Box3(); for (const m of p.faces) { m.userData.at = (m.userData.at || new THREE.Matrix4()).copy(m.userData.of.matrixWorld); p.box.union(b.copy(m.userData.box).applyMatrix4(m.userData.at)); }
+    return p;
   }
   const visible = (o) => { for (let p = o; p; p = p.parent) if (!p.visible) return false; return true; };
   const turn = (m) => new THREE.Matrix4().copy(m).invert();
   const inView = (cam) => new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, turn(cam.matrixWorld)));
   const eyeAt = (cam) => new THREE.Vector3().setFromMatrixPosition(cam.matrixWorld);
   const offs = (p, eye) => p.normal.dot(eye) - p.at; // m in front of the plane, or behind it
-  const there = (p, cam) => Math.abs(offs(p, eyeAt(cam))) > 0.03 && inView(cam).intersectsBox(p.box) && p.faces.some((m) => visible(m.userData.of));
+  const there = (p, cam) => Math.abs(offs(p, eyeAt(cam))) > 0.03 && inView(cam).intersectsBox(place(p).box) && p.faces.some((m) => visible(m.userData.of));
   // Which plane takes the most of the view, counted on a small picture with everything solid in front of it.
   // The count is fetched when the graphics card has it, some pictures later: waiting for it would hold up this one.
   function ask(cam) {
-    const eye = eyeAt(cam); const view = inView(cam); const near = (p) => p.box.distanceToPoint(eye);
+    const eye = eyeAt(cam); const view = inView(cam); const near = (p) => place(p).box.distanceToPoint(eye);
     const list = mirrors.filter((p) => Math.abs(offs(p, eye)) > 0.03 && near(p) < MIRROR.far && view.intersectsBox(p.box) && p.faces.some((m) => visible(m.userData.of)))
       .sort((p, q) => q.area / (1 + near(q) ** 2) - p.area / (1 + near(p) ** 2)).slice(0, MIRROR.planes);
     drop(); if (!list.length) { aim = null; return; }
@@ -378,7 +387,7 @@ export function createQuality(host) {
       if (!kit) begin();
       now = m;
       if (from === 'light') change(true);
-      relief(m === 'high'); round(m === 'high'); shaders(SPEC[m]); fit(); plain(); drop(); aim = null; stale = dirty = true; times = []; moving = 0; since = performance.now(); before = 0; movedAt = tick = since; looked = 0; clear = 0; settled = -1;
+      relief(m === 'high'); round(m === 'high'); if (m !== 'high') { plain(); unround(); for (const k of ['mirror', 'glance', 'vote']) { kit.targets[k]?.dispose(); delete kit.targets[k]; } } shaders(SPEC[m]); fit(); plain(); drop(); aim = null; stale = dirty = true; times = []; moving = 0; since = performance.now(); before = 0; movedAt = tick = since; looked = 0; clear = 0; settled = -1;
     } catch (e) { console.warn('shape-quality:', e); if (now === 'light') now = m; fail(String(e.message || e)); }
   }
   host.canvas.addEventListener('webglcontextlost', () => { if (now !== 'light' || kit) { free(); mode = 'light'; kit = null; trouble = null; host.lost = true; } });
@@ -408,7 +417,8 @@ export function createQuality(host) {
     // Someone walks, or stopped -> it changed. away: VR needs the memory
     control(walks, away) { if (!this.due(walks, away)) return false; if (walks && mode !== 'light') on(mode); else off(); if (mode === 'light' || away) free(); return true; },
     resize() { if (now !== 'light') { try { fit(); stale = dirty = true; movedAt = performance.now(); } catch (e) { fail(String(e.message || e)); } } },
-    touch() { stale = dirty = true; movedAt = performance.now(); }, // something in the room changed
+    touch() { stale = dirty = true; movedAt = performance.now(); }, // something in the room moves
+    changed() { stale = dirty = true; settled = -1; }, // something came or went, was marked or not: at once, no softening
     // Before the picture is drawn.
     before(cam) {
       calls = 0; if (now === 'light') return;
