@@ -3727,31 +3727,50 @@ function init() {
   // The glbs that can go into the project (300 MB each at most). Says what was left out.
   function _modelFilesFromPicked(files) {
     const all = Array.from(files || []);
-    const glbs = all.filter(_isGlbFile);
+    // The same rules as project.json gives back (_modelsFromData), so that what is saved can be read again.
+    const glbs = all.filter(f => _isGlbFile(f) && !/[\\/]/.test(f.name) && f.name.length <= 255);
     const ok = glbs.filter(f => f.size <= MODEL_MAX_FILE_BYTES);
     const big = glbs.length - ok.length, other = all.length - glbs.length;
-    if (big || other) showGlobalError(`${big + other} 件を入れませんでした（glb 以外、または 300 MB を超えるもの）。`);
-    return ok.map(f => ({ fileName: f.name, size: f.size, file: f }));
+    if (big || other) showGlobalError(`${big + other} 件を入れませんでした（glb 以外、名前が長すぎるもの、または 300 MB を超えるもの）。`);
+    const byName = new Map(); // two glbs of one name would overwrite each other in the ZIP: the last one is kept
+    for (const f of ok) byName.set(f.name, { fileName: f.name, size: f.size, file: f });
+    return [...byName.values()];
   }
   function _modelSize(m) { return m.files.reduce((a, f) => a + (f.size || 0), 0); }
   function _findModel(id) { return projectState.models.find(m => m.id === id); }
 
-  function _applyModels(list) {
-    projectState.models = list;
+  // Undo / redo act on one set, found by its id, so that a set brought in by a
+  // JSON/ZIP import (which has no undo entry) is never taken away or brought
+  // back by them. Each undo and redo marks the project unsaved, as the other
+  // undoable edits do.
+  function _modelHistory(label, apply, revert) {
+    apply();
     renderModelList();
+    historyManager.push({
+      label,
+      undo: () => { revert(); renderModelList(); markProjectDirty(label); },
+      redo: () => { apply(); renderModelList(); markProjectDirty(label); },
+    });
   }
-  function _modelHistory(label, before, after) {
-    _applyModels(after);
-    historyManager.push({ label, undo: () => _applyModels(before), redo: () => _applyModels(after) });
+  function _removeModel(id) { projectState.models = projectState.models.filter(m => m.id !== id); }
+  function _insertModel(m, index) {
+    if (_findModel(m.id)) return;
+    const list = projectState.models.slice();
+    list.splice(Math.min(Math.max(index, 0), list.length), 0, m);
+    projectState.models = list;
   }
-  function _copyModels() { return projectState.models.map(m => ({ ...m, files: m.files.slice() })); }
+  function _patchModel(id, patch) {
+    const m = _findModel(id);
+    if (m) projectState.models = projectState.models.map(x => (x.id === id ? { ...x, ...patch } : x));
+  }
 
   function addModelSet(files, { name, mode = 'auto' } = {}) {
     if (!assertEditorMode('3Dモデル追加')) return null;
     const entries = _modelFilesFromPicked(files);
     if (!entries.length) return null;
     const m = { id: genId(), name: (name || _modelNameFor(entries.map(e => e.file))).slice(0, 100), mode: MODEL_MODES.includes(mode) ? mode : 'auto', files: entries };
-    _modelHistory('Add 3D model', _copyModels(), [..._copyModels(), m]);
+    const index = projectState.models.length;
+    _modelHistory('Add 3D model', () => _insertModel(m, index), () => _removeModel(m.id));
     markProjectDirty('3Dモデル追加');
     showToast(`3Dモデル「${m.name}」を足しました（${entries.length} ファイル・${_fmtMB(_modelSize(m))}）`);
     return m;
@@ -3759,31 +3778,32 @@ function init() {
   // Floors picked one by one (Quest 3) join the set. A file of the same name takes the old one's place.
   function addFilesToModel(id, files) {
     if (!assertEditorMode('3Dモデルに足す')) return;
+    const m = _findModel(id);
     const entries = _modelFilesFromPicked(files);
-    const before = _copyModels();
-    const after = _copyModels();
-    const m = after.find(x => x.id === id);
     if (!m || !entries.length) return;
+    const before = m.files.slice();
+    const after = m.files.slice();
     for (const e of entries) {
-      const i = m.files.findIndex(f => f.fileName === e.fileName);
-      if (i >= 0) m.files[i] = e; else m.files.push(e);
+      const i = after.findIndex(f => f.fileName === e.fileName);
+      if (i >= 0) after[i] = e; else after.push(e);
     }
-    _modelHistory('Add 3D model files', before, after);
+    _modelHistory('Add 3D model files', () => _patchModel(id, { files: after }), () => _patchModel(id, { files: before }));
     markProjectDirty('3Dモデルに足す');
   }
   function deleteModelSet(id) {
     if (!assertEditorMode('3Dモデル削除')) return;
-    if (!_findModel(id)) return;
-    _modelHistory('Delete 3D model', _copyModels(), _copyModels().filter(m => m.id !== id));
+    const m = _findModel(id);
+    if (!m) return;
+    const index = projectState.models.indexOf(m);
+    _modelHistory('Delete 3D model', () => _removeModel(id), () => _insertModel(m, index));
     markProjectDirty('3Dモデル削除');
   }
   function _changeModel(id, patch, label) {
     if (!assertEditorMode(label)) return;
-    const before = _copyModels(), after = _copyModels();
-    const m = after.find(x => x.id === id);
+    const m = _findModel(id);
     if (!m) return;
-    Object.assign(m, patch);
-    _modelHistory(label === '3Dモデルの名前' ? 'Rename 3D model' : 'Change 3D model mode', before, after);
+    const old = {}; for (const k of Object.keys(patch)) old[k] = m[k];
+    _modelHistory(label === '3Dモデルの名前' ? 'Rename 3D model' : 'Change 3D model mode', () => _patchModel(id, patch), () => _patchModel(id, old));
     markProjectDirty(label);
   }
   // Viewer and Editor alike: nothing in the project changes.
@@ -3909,8 +3929,10 @@ function init() {
         .slice(0, 64)
         .map(f => ({ fileName: f.fileName, size: Number.isFinite(f.size) && f.size >= 0 ? f.size : 0, file: null }));
       if (!files.length) continue;
+      let id = typeof md.id === 'string' && MODEL_ID_RE.test(md.id) ? md.id : genId();
+      while (out.some(m => m.id === id)) id = genId(); // two sets of one id: the second gets a new one
       out.push({
-        id: typeof md.id === 'string' && MODEL_ID_RE.test(md.id) ? md.id : genId(),
+        id,
         name: (typeof md.name === 'string' && md.name.trim() ? md.name.trim() : `3Dモデル ${out.length + 1}`).replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100),
         mode: MODEL_MODES.includes(md.mode) ? md.mode : 'auto',
         files,
@@ -9217,6 +9239,15 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
         if (got && _isGlbFile(got)) { f.file = got; f.size = got.size; restoredModelFiles++; }
       }
     }
+    for (const m of newModels) {
+      const had = projectState.models.find(x => x.id === m.id);
+      if (!had) continue;
+      for (const f of m.files) {
+        if (f.file) continue;
+        const kept = had.files.find(x => x.fileName === f.fileName && x.file);
+        if (kept) { f.file = kept.file; f.size = kept.size; }
+      }
+    }
     if (newModels.length && scenes.length) {
       const ids = new Set(newModels.map(m => m.id));
       projectState.models = [...projectState.models.filter(m => !ids.has(m.id)), ...newModels];
@@ -9325,7 +9356,12 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     }
     return out;
   }
-  async function _zipEntryBlob(file, e) {
+  // Inflating stops past `cap` bytes (a small ZIP can hold a huge entry).
+  function _capStream(cap) {
+    let n = 0;
+    return new TransformStream({ transform(chunk, ctl) { n += chunk.byteLength; if (n > cap) ctl.error(new Error('展開すると大きすぎます')); else ctl.enqueue(chunk); } });
+  }
+  async function _zipEntryBlob(file, e, cap = MODEL_MAX_FILE_BYTES) {
     if (e.flags & 1) throw new Error('暗号化されています');
     const h = new DataView(await file.slice(e.off, e.off + 30).arrayBuffer());
     if (h.byteLength < 30 || h.getUint32(0, true) !== 0x04034b50) throw new Error('ZIPの中身が壊れています');
@@ -9333,7 +9369,7 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     if (start + e.csize > file.size) throw new Error('ZIPの中身が壊れています');
     const raw = file.slice(start, start + e.csize);
     if (e.method === 0) return raw;
-    if (e.method === 8) return new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+    if (e.method === 8) return new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw')).pipeThrough(_capStream(cap))).blob();
     throw new Error(`この圧縮の方式（${e.method}）は読めません`);
   }
   // ZIP entries of models/<id>/<file>.glb -> Map `${id}/${file}` -> File
@@ -9345,13 +9381,12 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
   async function _doImportZipLazy(zipFile, dir) {
     const entries = dir.filter(e => !e.dir);
     const jsonEntry = entries.find(e => /(^|\/)project\.json$/i.test(e.name)) || entries.find(e => e.name.toLowerCase().endsWith('.json'));
-    if (!jsonEntry) { showGlobalError('ZIP内にproject.jsonが見つかりませんでした。'); return true; }
+    if (!jsonEntry) return false; // let JSZip look, and say so as before
     let importData;
     try {
-      importData = JSON.parse(await (await _zipEntryBlob(zipFile, jsonEntry)).text());
-    } catch (err) {
-      showGlobalError(`project.jsonの解析に失敗しました: ${err.message}`);
-      return true;
+      importData = JSON.parse(await (await _zipEntryBlob(zipFile, jsonEntry, 50 * 1024 * 1024)).text());
+    } catch {
+      return false; // unreadable here (an older browser, an odd ZIP): JSZip reads it as before
     }
     const fileList = [];
     const modelFiles = new Map();
@@ -9365,7 +9400,7 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
         } else if (/\.(jpe?g|png|webp)$/i.test(e.name)) {
           const ext = (baseName.split('.').pop() || '').toLowerCase();
           const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
-          fileList.push(new File([await _zipEntryBlob(zipFile, e)], baseName, { type: mime }));
+          fileList.push(new File([await _zipEntryBlob(zipFile, e, 100 * 1024 * 1024)], baseName, { type: mime }));
         }
       } catch { /* skip unreadable entry; reported as missing below */ }
     }
@@ -9383,7 +9418,9 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
 
   async function _doImportZipPackage(zipFile) {
     // A ZIP with 3D models: read without loading the whole file (see above).
-    if (typeof DecompressionStream !== 'undefined' && typeof Response !== 'undefined') {
+    let inflates = false; // 'deflate-raw' came later than DecompressionStream itself (Chrome 103)
+    try { inflates = typeof Response !== 'undefined' && typeof TransformStream !== 'undefined' && !!new DecompressionStream('deflate-raw'); } catch { inflates = false; }
+    if (inflates) {
       let dir = null;
       try { dir = await _readZipDirectory(zipFile); } catch { dir = null; }
       if (dir && dir.some(e => !e.dir && _zipModelKey(e.name))) {
