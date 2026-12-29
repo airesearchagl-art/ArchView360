@@ -76,6 +76,9 @@ test('a floor whose generator is not text still opens beside a good one', async 
   json.asset.generator = { toString: 1 }; // not as glTF says (a string): made by hand
   const errors = await open3d(page, ['shape_1F.glb', { name: 'shape_2F.glb', mimeType: 'model/gltf-binary', buffer: build(json, bin) }]);
   expect(await page.evaluate(() => [window.__gw.error, window.__gw.floors.map((f) => f.label)])).toEqual([null, ['1F', '2F']]);
+  await page.locator('#gw-floors button', { hasText: '2F' }).click(); // the marked floor itself opens, as before
+  await page.waitForFunction(() => (window.__gw.loaded && window.__gw.currentFloor === '2F') || window.__gw.error);
+  expect(await page.evaluate(() => [window.__gw.error, window.__gw.kind])).toEqual([null, 'shape']);
   expect(errors).toEqual([]);
 });
 

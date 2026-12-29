@@ -468,11 +468,12 @@ const parseGlb = (buf) => new Promise((resolve, reject) => gltfLoader.parse(buf,
 // How a file is opened: 'shape' (marked), 'standard' (plain, also in the shape
 // review) or 'baked' (the walkthrough).
 // f.facts, when its head was read with the floor's name, saves reading the JSON again.
+// In the same order as always: the mark first, and only an unmarked glb is asked who made it.
 function kindOf(buf, f) {
-  const facts = f?.facts || (() => { const json = peek(buf); return json && { marked: isMarked(json), sketchUp: isSketchUp(json) }; })();
-  if (!facts || ui.mode.value === 'baked') return 'baked';
-  if (facts.marked) return 'shape';
-  return ui.mode.value === 'shape' || facts.sketchUp ? 'standard' : 'baked';
+  const facts = f?.facts; const json = facts ? null : peek(buf);
+  if ((!facts && !json) || ui.mode.value === 'baked') return 'baked';
+  if (facts ? facts.marked : isMarked(json)) return 'shape';
+  return ui.mode.value === 'shape' || (facts ? facts.sketchUp : isSketchUp(json)) ? 'standard' : 'baked';
 }
 let grouping = null;       // the way of grouping chosen in the panel, for the other floors of these files
 async function readPlain(f, buf, whole = false) {
@@ -587,7 +588,7 @@ function describeFloor(name, json, size = 0) {
   if (json) {
     // A glb of an odd shape (a primitive without POSITION, a generator that is not text, ...)
     // is still opened as before: what could not be told is left to be read when it is opened.
-    try { told.facts = { marked: isMarked(json), sketchUp: isSketchUp(json) }; } catch { /* kindOf reads the head itself */ }
+    try { const marked = isMarked(json); told.facts = { marked, sketchUp: !marked && isSketchUp(json) }; } catch { /* kindOf reads the head itself */ }
     try { told.triangles = placedTriangles(json); told.unpacked = unpackedBytes(json, size); } catch { told.triangles = undefined; delete told.unpacked; }
   }
   return { ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }), ...told };
