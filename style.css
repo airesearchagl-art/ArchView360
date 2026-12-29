@@ -3066,3 +3066,35 @@ body {
   word-break: break-word;
   pointer-events: none;
 }
+
+/* ===== Top page: what can be dropped, and the other ways to open (2026-12-29) ===== */
+.drop-kinds {
+  list-style: none; margin: 2px 0 4px; padding: 0;
+  display: flex; flex-direction: column; gap: 6px;
+  text-align: left; max-width: 520px; width: 100%;
+}
+.drop-kinds li { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
+.drop-kind-icon { font-size: 1.15rem; flex: 0 0 1.6em; }
+.drop-kind-what { font-weight: 600; white-space: nowrap; flex: 0 0 9em; }
+.drop-kind-how  { color: var(--text-muted); font-size: .86rem; flex: 1 1 12em; }
+.open-ways { display: flex; flex-direction: column; gap: 8px; width: 100%; }
+.open-way {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 12px 18px; box-sizing: border-box; width: 100%;
+}
+.open-way .json-open-text { flex: 1 1 220px; }
+.open-way .btn { flex-shrink: 0; }
+.open-way .json-open-desc a { color: var(--accent-h); }
+@media (max-width: 640px) {
+  .drop-kind-what { flex: 1 1 auto; }
+  .drop-kind-how { flex: 1 0 100%; padding-left: calc(1.6em + 8px); }
+  .open-way { padding: 12px 14px; }
+}
+/* 3D model sets of one ZIP, each with its own 「歩いて見る」 */
+.glb-set-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.glb-set-item .glb-set-label { flex: 1 1 200px; }
+.glb-set-item .btn { padding: 6px 14px; font-size: .85rem; }
+/* After a ZIP with 3D models is opened: where to walk them */
+@keyframes walk-btn-hint { 0%, 100% { box-shadow: 0 0 0 0 rgba(79,124,255,0); } 50% { box-shadow: 0 0 0 4px rgba(79,124,255,.55); } }
+.walk-btn-hint { animation: walk-btn-hint 1.2s ease-in-out 4; }

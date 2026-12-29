@@ -7,6 +7,7 @@
     { id: 'floormap',         file: '/docs/floormap.html',          label: 'FloorMap' },
     { id: 'compare',          file: '/docs/compare.html',           label: '比較モード' },
     { id: 'project-json',     file: '/docs/project-json.html',      label: 'プロジェクトJSON' },
+    { id: '3d-model-zip',     file: '/docs/3d-model-zip.html',      label: '3Dモデルを開く・ZIP' },
     { id: 'shortcuts',        file: '/docs/shortcuts.html',         label: 'キーボードショートカット' },
     { id: 'security',         file: '/docs/security.html',          label: 'セキュリティポリシー' },
     { id: 'vr',               file: '/docs/vr.html',                 label: 'VRモード' },

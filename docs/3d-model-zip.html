@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>3Dモデルを開く・3DモデルのZIP - ArchView360 マニュアル</title>
+<link rel="stylesheet" href="/docs/manual.css" />
+</head>
+<body>
+<header class="m-header" id="m-header"></header>
+<div class="m-layout">
+  <nav class="m-nav" id="m-nav"></nav>
+  <main class="m-content">
+    <h1>🧊 3Dモデルを開く・3DモデルのZIP</h1>
+    <p class="lead">ArchView360の3Dビューアは、GLB（glTFの1ファイルの形）を開きます。何階分かのGLBは1つのZIPにまとめられます。ZIPをトップページか3Dビューアに落とすと、3Dビューアで開きます。ファイルはこの端末の中だけで扱い、どこにも送りません。</p>
+
+    <h2>開き方</h2>
+    <table>
+      <thead><tr><th>手元にある物</th><th>すること</th></tr></thead>
+      <tbody>
+        <tr><td>GLB（1つ、または階ごとに何個か）</td><td>トップページにドロップして「3Dビューアで開く」。または3Dビューアに直接ドロップ</td></tr>
+        <tr><td>3DモデルのZIP</td><td>トップページにドロップして「3Dビューアで開く」（組が2つ以上なら、組の「🚶 歩いて見る」）。または3Dビューアに直接ドロップ</td></tr>
+        <tr><td>パノラマの案件のZIP（3Dモデル入り）</td><td>トップページにドロップすると案件が開きます。3Dモデルはツールバーや「3Dモデル」の欄の「🚶 歩いて見る」で</td></tr>
+      </tbody>
+    </table>
+    <p>トップページからは別のタブで開きます。ブラウザは、ドロップしただけでは新しいタブを開かせないので、「3Dビューアで開く」を1回押します。</p>
+
+    <h2>ZIPの作り方</h2>
+    <h3>いちばん簡単：GLBを入れただけのZIP</h3>
+    <pre><code>見本の建物.zip
+├─ office_1F.glb
+├─ office_2F.glb
+└─ office_3F.glb</code></pre>
+    <ul>
+      <li>階は、GLBの中の階の情報が先で、無ければファイル名の <code>1F</code>・<code>2F</code>・<code>B1F</code> などで決まります。</li>
+      <li>フォルダを右クリックして圧縮したZIP（いちばん上に1つのフォルダ）も、そのまま開けます。</li>
+      <li>GLBが入っているフォルダごとに1つの組になります（例：<code>焼き込み/</code> と <code>形状確認/</code>）。</li>
+    </ul>
+
+    <h3>3Dビューアの「ZIPで保存」</h3>
+    <p>3Dビューアで何階分かのGLBを開き、上の「ZIPで保存」を押すと、いま開いているGLBをまとめたZIPができます。開き方（自動・形状確認・焼き込み）も一緒に入ります。この端末のブラウザの中で作り、どこにも送りません。</p>
+
+    <h3>SketchUpから（変換ツール）</h3>
+    <p>SketchUpの変換ツール（skp-html-converter）は、ArchView360で開けるZIPを書き出します。各階のGLBが組ごとのフォルダに入り、<code>archview360.json</code> が添えられます。</p>
+
+    <h3>AIで作ったモデルから</h3>
+    <ol>
+      <li>AIに <strong>GLB（glTF の1ファイルの形、.glb）</strong> で書き出してもらいます。OBJ・FBX・glTF（.gltfと別のファイル）なら、先にGLBにします（Blenderなどの無料のソフトで「glTF 2.0 → 形式：glTF Binary (.glb)」）。</li>
+      <li>GLBならそのまま開けます。何階分かをまとめるときは、ファイル名に <code>1F</code>・<code>2F</code> を入れて、3Dビューアで開いて「ZIPで保存」を押します。</li>
+    </ol>
+    <p>AIにそのまま渡せる指示文：</p>
+    <pre><code>ArchView360で開ける3Dモデルを作ってください。
+- 形式は GLB（glTF 2.0 Binary、.glb の1ファイル）。テクスチャもGLBの中に入れる
+- 長さの単位はメートル、Yが上。床の高さは0
+- 階ごとに分けるときは、1つの階を1つのGLBにし、ファイル名の最後に _1F・_2F・_B1F を付ける
+- 何階分かを渡すときは、GLBを圧縮しないで1つのZIPに入れる（組を分けるならフォルダで分ける）
+- 外部のファイルやURLを参照しない</code></pre>
+
+    <h2>ZIPの決まり（作る人・ツール向け）</h2>
+    <p>形の名前は <code>archview360-3d/1</code> です。</p>
+    <h3>archview360.json（任意）</h3>
+    <p>ZIPのいちばん上（1つだけのフォルダの中でもよい）に置くと、組・名前・順番・開き方を決められます。</p>
+    <pre><code>{
+  "format": "archview360-3d/1",
+  "name": "見本の建物",
+  "sets": [
+    { "name": "焼き込み（各階）", "mode": "baked",
+      "files": [ { "path": "baked/office_1F.glb", "label": "1F" },
+                 { "path": "baked/office_2F.glb", "label": "2F" } ] },
+    { "name": "形状確認", "mode": "shape",
+      "files": [ { "path": "shape/office.glb" } ] }
+  ]
+}</code></pre>
+    <table>
+      <thead><tr><th>項目</th><th>決まり</th></tr></thead>
+      <tbody>
+        <tr><td><code>format</code></td><td><code>archview360-3d/1</code>。違うときは、このファイルを無いものとしてフォルダの決まりで開きます</td></tr>
+        <tr><td><code>name</code></td><td>全体の名前。省くとZIPの名前</td></tr>
+        <tr><td><code>sets[].name</code></td><td>組の名前</td></tr>
+        <tr><td><code>sets[].mode</code></td><td><code>auto</code>（自動）・<code>shape</code>（形状確認）・<code>baked</code>（焼き込みを歩く）。省くと <code>auto</code></td></tr>
+        <tr><td><code>sets[].files[].path</code></td><td>ZIPの中の場所（<code>/</code> 区切り）</td></tr>
+        <tr><td><code>sets[].files[].label</code></td><td>階の名前（任意）。GLBの中に階の情報が無いときだけ使います。<code>1F</code>・<code>B1F</code> の形は階の順、ほかの名前は書いた順に並びます</td></tr>
+      </tbody>
+    </table>
+    <h3>そのほか</h3>
+    <ul>
+      <li>GLBは<strong>圧縮せずに（無圧縮で）入れる</strong>のがおすすめです。その階のGLBだけを切り出して読むので、Quest 3でも記憶を使いすぎません。圧縮して入れたGLBも開けます。</li>
+      <li>ファイル名は日本語でかまいません（UTF-8で書く）。古いWindowsのShift_JISの名前も読みますが、文字化けすることがあります。</li>
+      <li>1つのGLBは300 MBまで、ZIP全体の目安は2 GBまでです。パスワード付き・分割・4 GBを超える形（ZIP64）のZIPは開けません。</li>
+      <li><code>project.json</code> にシーンがあるZIPは、パノラマの案件として開きます（<a href="/docs/project-json.html">プロジェクトJSON / プロジェクトZIP</a>）。シーンが無く <code>models</code> だけのZIPは、3DモデルのZIPとして開きます。</li>
+      <li>自動扉・シャッターなどのGLBの中の項目は、ZIPに入れても変わりません。</li>
+    </ul>
+
+    <div class="m-pager">
+      <a href="/docs/project-json.html">← プロジェクトJSON</a>
+      <a href="/docs/shortcuts.html">次へ：キーボードショートカット →</a>
+    </div>
+  </main>
+</div>
+<footer class="m-footer">ArchView360 User Manual — <a href="https://github.com/airesearchagl-art/ArchView360/blob/main/README.md" target="_blank" rel="noopener">README</a> も参照してください。</footer>
+<script src="/docs/manual.js"></script>
+<script>ArchViewManual.renderManualChrome('3d-model-zip');</script>
+</body>
+</html>

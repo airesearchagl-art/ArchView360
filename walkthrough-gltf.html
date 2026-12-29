@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ArchView360 — 焼き込みモデルのウォークスルー（glTF）</title>
+  <title>ArchView360 — 3Dモデルビューア</title>
   <style>
     html, body { margin: 0; height: 100%; background: #111; color: #eee;
       font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif; }
@@ -36,6 +36,12 @@
     #gw-drop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 1;
       pointer-events: none; text-align: center; line-height: 1.8; font-size: 15px; color: #ccc; padding: 24px; }
     #gw-drop.gw-hidden { display: none; }
+    .gw-bar button[hidden] { display: none; }
+    #gw-sets { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 3; display: flex; flex-direction: column; gap: 8px;
+      background: rgba(20,24,32,.95); border: 1px solid rgba(255,255,255,.25); border-radius: 10px; padding: 16px; width: min(420px, calc(100% - 32px)); box-sizing: border-box; }
+    #gw-sets[hidden] { display: none; }
+    #gw-sets .gw-sets-title { margin: 0 0 4px; font-weight: 600; }
+    #gw-sets button { font: inherit; text-align: left; padding: 10px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: #2563eb; color: #fff; cursor: pointer; }
     #gw-drop.gw-over { background: rgba(37,99,235,.25); color: #fff; }
     #gw-stats { position: fixed; left: 8px; bottom: 8px; z-index: 2; font-size: 12px; white-space: pre-line;
       background: rgba(0,0,0,.55); padding: 6px 8px; border-radius: 6px; max-width: calc(100% - 16px); }
@@ -53,9 +59,9 @@
   <canvas id="gw-canvas"></canvas>
   <div class="gw-bar">
     <a id="gw-home" class="gw-home" href="/" target="_blank" rel="noopener" title="ArchView360のトップページを別のタブで開きます（ここで開いたモデルは残ります）">⬡ トップ</a>
-    <span class="gw-title">焼き込みモデルのウォークスルー</span>
-    <label class="gw-file" for="gw-input">glbを開く</label>
-    <input id="gw-input" type="file" accept=".glb,.gltf,model/gltf-binary" multiple>
+    <span class="gw-title" id="gw-title">3Dモデルビューア</span>
+    <label class="gw-file" for="gw-input" title="glb ファイル、または glb を入れた ZIP を開きます">glb・ZIPを開く</label>
+    <input id="gw-input" type="file" accept=".glb,.gltf,model/gltf-binary,.zip,application/zip" multiple>
     <select id="gw-mode" aria-label="開き方">
       <option value="auto">開き方：自動</option>
       <option value="shape">開き方：形状確認</option>
@@ -65,9 +71,10 @@
     <button type="button" id="gw-reset" disabled>開始位置へ</button>
     <button type="button" id="gw-save-start" disabled>ここを開始位置に</button>
     <button type="button" id="gw-vr" class="gw-primary" disabled>VRで歩く</button>
+    <button type="button" id="gw-save-zip" hidden title="いま開いている glb を、ArchView360で開ける ZIP にまとめて保存します（この端末の中で作ります）">ZIPで保存</button>
     <span id="gw-scenes" class="gw-scenes" role="group" aria-label="シーン" hidden></span>
   </div>
-  <div id="gw-drop">glb ファイルをここにドロップするか、「glbを開く」で選んでください。<br>
+  <div id="gw-drop">glb ファイル、または glb を入れた ZIP をここにドロップするか、「glb・ZIPを開く」で選んでください。<br>
     階ごとの glb（名前に 1F・2F… を含むもの）は、1 つずつ選ぶたびにその階が足され、切り替えられます（パソコンではまとめて選んでも可）。<br>
     SketchUp で書き出したままの glb は、形状確認（回転・断面・部材の選択）で開きます。違うときは「開き方」で選び直せます。<br>
     ファイルはこの端末の中だけで読み込み、どこにも送りません。</div>

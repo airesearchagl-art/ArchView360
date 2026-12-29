@@ -3603,6 +3603,8 @@ function init() {
 
   // The dialog that holds dropped/picked glbs until the user's click.
   let _glbPending = [];
+  let _glbPendingMeta = {};   // { name, mode } of a set that came from a ZIP
+  let _glbPendingSets = null; // several sets from one ZIP: [{ name, mode, files }]
   let _glbDialog = null;
   function _glbDialogEl() {
     if (_glbDialog) return _glbDialog;
@@ -3633,9 +3635,15 @@ function init() {
       else if (act === 'more') input.click();
       else if (act === 'open') {
         const files = _glbPending;
-        if (openGlbInWalkthrough(files)) _closeGlbDialog();
+        if (openGlbInWalkthrough(files, _glbPendingMeta)) _closeGlbDialog();
+      } else if (act === 'walk-set') {
+        const set = _glbPendingSets && _glbPendingSets[Number(e.target.closest('[data-set]')?.dataset.set)];
+        if (set) openGlbInWalkthrough(set.files, { mode: set.mode, name: set.name }); // the dialog stays: another set may follow
       } else if (act === 'add') {
-        if (addModelSet(_glbPending)) _closeGlbDialog();
+        const sets = _glbPendingSets || [{ files: _glbPending, ..._glbPendingMeta }];
+        let added = 0;
+        for (const set of sets) if (addModelSet(set.files, { name: set.name, mode: set.mode })) added++;
+        if (added) _closeGlbDialog();
       }
     });
     el.addEventListener('keydown', (e) => {
@@ -3651,11 +3659,52 @@ function init() {
     return el;
   }
   function _closeGlbDialog() {
-    _glbPending = [];
+    _glbPending = []; _glbPendingMeta = {}; _glbPendingSets = null;
     if (_glbDialog) hideEl(_glbDialog);
   }
-  function _showGlbDialog(files) {
+  // The add button follows the project: a ZIP dropped beside glbs may bring the scenes in later.
+  function _refreshGlbDialog() {
+    if (!_glbDialog || _glbDialog.style.display === 'none') return;
+    const canAdd = canMutateProject() && scenes.length > 0;
+    _glbDialog.querySelector('#glb-add-btn').style.display = canAdd ? '' : 'none';
+    _glbDialog.querySelector('#glb-open-note').textContent = _glbNote(canAdd);
+  }
+  function _glbNote(canAdd) {
+    const several = !!_glbPendingSets;
+    return (several ? '歩いて見る組の「歩いて見る」を押すと、' : '') + '3Dビューアを別のタブで開いて表示します。' +
+      (canAdd ? `「プロジェクトに入れる」を押すと、${several ? 'これらの組' : 'この組'}を「3Dモデル」の欄に足します（ZIPにも入ります）。` : 'プロジェクトには入りません。') +
+      'ファイルはこの端末の中だけで扱い、どこにも送りません。';
+  }
+  // Several sets of one ZIP: one row and one 「歩いて見る」 each.
+  function _showGlbSetsDialog(sets, title) {
     const el = _glbDialogEl();
+    _glbPending = []; _glbPendingMeta = {}; _glbPendingSets = sets;
+    el.querySelector('#glb-open-title').textContent = title ? `3Dモデルを開く：${title}` : '3Dモデルを開く';
+    el.querySelector('#glb-open-list').replaceChildren(...sets.map((set, i) => {
+      const li = document.createElement('li');
+      li.className = 'import-file-item glb-set-item'; li.dataset.set = String(i);
+      const cat = document.createElement('span'); cat.className = 'import-file-cat'; cat.textContent = '🧊';
+      const label = document.createElement('span'); label.className = 'glb-set-label';
+      label.textContent = `${set.name}（${set.files.length} ファイル・${_fmtMB(set.files.reduce((n, f) => n + f.size, 0))}）`;
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'btn btn-primary btn-sm'; b.dataset.glb = 'walk-set'; b.textContent = '🚶 歩いて見る';
+      li.append(cat, label, b);
+      return li;
+    }));
+    el.querySelector('[data-glb="more"]').style.display = 'none';
+    el.querySelector('#glb-open-btn').style.display = 'none';
+    const canAdd = canMutateProject() && scenes.length > 0;
+    el.querySelector('#glb-add-btn').style.display = canAdd ? '' : 'none';
+    el.querySelector('#glb-open-note').textContent = _glbNote(canAdd);
+    showEl(el);
+    el.querySelector('[data-glb="walk-set"]').focus();
+  }
+  function _showGlbDialog(files, meta = null) {
+    const el = _glbDialogEl();
+    if (meta || _glbPendingSets) { _glbPending = []; _glbPendingSets = null; }
+    if (meta) _glbPendingMeta = { name: meta.name, mode: meta.mode };
+    el.querySelector('#glb-open-title').textContent = _glbPendingMeta.name ? `3Dモデルを開く：${_glbPendingMeta.name}` : '3Dモデル（GLB）を開く';
+    el.querySelector('[data-glb="more"]').style.display = '';
+    el.querySelector('#glb-open-btn').style.display = '';
     const seen = new Set(_glbPending.map(f => `${f.name}\n${f.size}`));
     for (const f of files.filter(_isGlbFile)) {
       const k = `${f.name}\n${f.size}`;
@@ -3673,10 +3722,7 @@ function init() {
     // Editor with a project open may also keep them in the project (3D model section, and the ZIP).
     const canAdd = canMutateProject() && scenes.length > 0;
     el.querySelector('#glb-add-btn').style.display = canAdd ? '' : 'none';
-    el.querySelector('#glb-open-note').textContent =
-      '3Dビューアを別のタブで開いて表示します。' +
-      (canAdd ? '「プロジェクトに入れる」を押すと、この組を「3Dモデル」の欄に足します（ZIPにも入ります）。' : 'プロジェクトには入りません。') +
-      'ファイルはこの端末の中だけで扱い、どこにも送りません。';
+    el.querySelector('#glb-open-note').textContent = _glbNote(canAdd);
     showEl(el);
     el.querySelector('#glb-open-btn').focus();
   }
@@ -3960,13 +4006,14 @@ function init() {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); }
   });
   fileInput.addEventListener('change', () => {
-    const rest = _takeGlbFiles(fileInput.files);
-    if (rest.length) handleFiles(rest);
+    const picked = Array.from(fileInput.files || []);
     fileInput.value = '';
+    _handleDropZoneFiles(picked); // the same paths as a drop: images, JSON, ZIP, glb
   });
 
+  function _isZipFile(f) { return !!f && (/\.zip$/i.test(f.name || '') || f.type === 'application/zip' || f.type === 'application/x-zip-compressed'); }
   function _handleDropZoneFiles(files) {
-    const zipFiles   = files.filter(f => f.name.toLowerCase().endsWith('.zip') || f.type === 'application/zip' || f.type === 'application/x-zip-compressed');
+    const zipFiles   = files.filter(_isZipFile);
     if (zipFiles.length > 0) { _takeGlbFiles(files); _doImportZipPackage(zipFiles[0]); return; } // glbs beside a ZIP still wait in the dialog
     files = _takeGlbFiles(files);
     if (!files.length) return;
@@ -9313,7 +9360,12 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     if (projectWasEmpty) markProjectClean('プロジェクトを開く');
     else markProjectDirty('JSON/ZIP読み込み');
     showToast(`復元完了: シーン ${restoredScenes} / 平面図 ${restoredFPs} / マーカー ${restoredMk} / 比較セット ${restoredCs}` +
-      (newModels.length ? ` / 3Dモデル ${newModels.length}（glb ${restoredModelFiles}/${newModels.reduce((a, m) => a + m.files.length, 0)}）` : ''));
+      (newModels.length ? ` / 3Dモデル ${newModels.length}（glb ${restoredModelFiles}/${newModels.reduce((a, m) => a + m.files.length, 0)}）。3Dモデルは「🚶 歩いて見る」で開けます` : ''));
+    if (newModels.length && restoredModelFiles && walkBtn) {
+      walkBtn.classList.add('walk-btn-hint');
+      setTimeout(() => walkBtn.classList.remove('walk-btn-hint'), 6000);
+    }
+    _refreshGlbDialog();
   }
 
   // ============================================================
@@ -9390,6 +9442,7 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     }
     const fileList = [];
     const modelFiles = new Map();
+    const unread = [];
     for (const e of entries) {
       if (e === jsonEntry || /readme\.txt$/i.test(e.name)) continue;
       const baseName = e.name.split('/').pop();
@@ -9402,8 +9455,9 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
           const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
           fileList.push(new File([await _zipEntryBlob(zipFile, e, 100 * 1024 * 1024)], baseName, { type: mime }));
         }
-      } catch { /* skip unreadable entry; reported as missing below */ }
+      } catch (err) { unread.push(`${baseName}（${err.message}）`); }
     }
+    const unreadNames = new Set(unread.map(u => u.slice(0, u.lastIndexOf('（'))));
     const availableNames = new Set(fileList.map(f => f.name));
     const missing = [
       ...((importData.scenes || []).map(s => s.fileName)),
@@ -9412,11 +9466,48 @@ ring: ${vrRingGroup ? vrRingItems.length + ' items' : 'off'} / last ring error: 
     for (const m of _modelsFromData(importData)) for (const f of m.files) if (!modelFiles.has(`${m.id}/${f.fileName}`)) missing.push(f.fileName);
     _importData = importData;
     _doImportWithFiles(fileList, modelFiles);
-    if (missing.length) showToast(`一部のファイルがZIP内に見つかりませんでした: ${missing.join(', ')}`);
+    const notFound = missing.filter(n => !unreadNames.has(n));
+    const msgs = [];
+    if (notFound.length) msgs.push(`一部のファイルがZIP内に見つかりませんでした: ${notFound.join(', ')}`);
+    if (unread.length) msgs.push(`読めなかったファイル: ${unread.join(', ')}`);
+    if (msgs.length) showToast(msgs.join(' '));
     return true;
   }
 
+  // A ZIP of 3D models only (walkthrough-gltf/zip3d.js, docs/3d-model-zip.md):
+  // straight to the 3D viewer, one click away (a new tab needs the user's click).
+  async function _openZipModels(zipFile, info) {
+    showToast('3Dモデルを読み込み中…');
+    const sets = [];
+    const failed = [];
+    for (const set of info.sets) {
+      const got = await AV360Zip3D.setFiles(zipFile, set);
+      failed.push(...got.failed);
+      if (got.files.length) sets.push({ name: set.name, mode: set.mode, files: got.files });
+    }
+    const notes = [...info.notes];
+    if (info.missing.length) notes.push(`ZIPに無いファイル: ${info.missing.join(', ')}`);
+    if (failed.length) notes.push(`読めなかったファイル: ${failed.join(', ')}`);
+    if (!sets.length) { showGlobalError(`このZIPの3Dモデルを開けませんでした。${notes.join(' ')}`); return; }
+    if (sets.length === 1) _showGlbDialog(sets[0].files, { name: sets[0].name, mode: sets[0].mode });
+    else _showGlbSetsDialog(sets, info.name);
+    if (notes.length) showToast(notes.join(' '));
+  }
+
   async function _doImportZipPackage(zipFile) {
+    // What the ZIP holds, from its directory only (walkthrough-gltf/zip3d.js).
+    if (typeof AV360Zip3D !== 'undefined') {
+      let info = null; let problem = null;
+      try { info = await AV360Zip3D.inspect(zipFile); } catch (err) { problem = err; }
+      if (info && info.kind === 'models') { await _openZipModels(zipFile, info); return; }
+      if (info && info.kind === 'none' && !info.dir.some(e => !e.dir && /\.json$/i.test(e.name))) {
+        showGlobalError('このZIPには、パノラマの案件（project.json）も3Dモデル（.glb）も見つかりませんでした。');
+        return;
+      }
+      // A project.json that cannot be read: said here, so that a ZIP with
+      // glbs is not read whole into memory by JSZip only to fail the same way.
+      if (problem && /^project\.json/.test(problem.message) && AV360Zip3D.canInflate()) { showGlobalError(problem.message); return; }
+    }
     // A ZIP with 3D models: read without loading the whole file (see above).
     let inflates = false; // 'deflate-raw' came later than DecompressionStream itself (Chrome 103)
     try { inflates = typeof Response !== 'undefined' && typeof TransformStream !== 'undefined' && !!new DecompressionStream('deflate-raw'); } catch { inflates = false; }
