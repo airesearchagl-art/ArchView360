@@ -31,7 +31,7 @@ const FORMAT = 'shc-model/1';
 const CHANGE = { 追加: 0x16a34a, 寸法: 0xea580c, 移動: 0x2563eb, 属性: 0x9333ea, 材質: 0x9333ea, 削除: 0xdc2626 };
 // A change the converter may add later, or a value of another shape, is shown in grey rather than stopping the panel.
 const changeOf = (m) => (Array.isArray(m.change) && m.change.length && m.change.every((c) => typeof c === 'string') ? m.change : null);
-const changeColor = (k) => CHANGE[k] ?? 0x888888;
+const changeColor = (k) => (Object.hasOwn(CHANGE, k) ? CHANGE[k] : 0x888888);
 const PICK = 0xffc400;
 const CUT = { solid: 0x2b3038, see: 0x7fb2cc, line: 0xf4f6f8, open: 0xff7a1a }; // cut faces, their outlines, solids that do not close
 // Floors shown together: above this, the panel says how heavy it is and asks first.

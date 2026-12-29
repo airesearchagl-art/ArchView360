@@ -32,7 +32,8 @@ async function open3d(page, files) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto('/walkthrough-gltf.html');
   await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
-  await page.setInputFiles('#gw-input', files.map((f) => (typeof f === 'string' ? FX(f) : f)));
+  const asBuffer = (f) => (typeof f === 'string' ? { name: f, mimeType: 'model/gltf-binary', buffer: fs.readFileSync(FX(f)) } : f);
+  await page.setInputFiles('#gw-input', files.some((f) => typeof f !== 'string') ? files.map(asBuffer) : files.map(FX));
   await page.waitForFunction(() => (window.__gw.loaded && !window.__gw.loading) || window.__gw.error, null, { timeout: 20000 });
   return errors;
 }
@@ -55,6 +56,18 @@ test('floors that are small files but large once read: 全階を表示 asks firs
   await page.locator('#sr').getByRole('button', { name: '全階を表示' }).click();
   await expect(page.locator('#sr .sr-warn', { hasText: '大きいので' })).toBeVisible();
   expect(await page.evaluate(() => window.__gw.review.state().levels)).toEqual(['1F']);
+  expect(errors).toEqual([]);
+});
+
+test('a floor with an odd primitive (no POSITION) still opens beside a good one', async ({ page }) => {
+  const { json, bin } = parse(fs.readFileSync(FX('shape_2F.glb')));
+  json.meshes.push({ name: 'odd', primitives: [{ attributes: { NORMAL: 0 } }] }); // valid glTF; nothing to draw
+  const odd = { name: 'shape_2F.glb', mimeType: 'model/gltf-binary', buffer: build(json, bin) };
+  const errors = await open3d(page, ['shape_1F.glb', odd]);
+  expect(await page.evaluate(() => [window.__gw.error, window.__gw.floors.map((f) => f.label)])).toEqual([null, ['1F', '2F']]);
+  await page.locator('#gw-floors button', { hasText: '2F' }).click();
+  await page.waitForFunction(() => window.__gw.loaded && window.__gw.currentFloor === '2F');
+  expect(await page.evaluate(() => window.__gw.error)).toBeNull();
   expect(errors).toEqual([]);
 });
 

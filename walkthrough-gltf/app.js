@@ -583,18 +583,24 @@ function floorInfo(name) {
 // its size once meshopt-compressed data is unpacked.
 function describeFloor(name, json, size = 0) {
   const byName = floorInfo(name); const own = floorOf(json);
-  return {
-    ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }),
-    ...(json && { facts: { marked: isMarked(json), sketchUp: isSketchUp(json) }, triangles: placedTriangles(json), unpacked: unpackedBytes(json, size) }),
-  };
+  const told = {};
+  if (json) {
+    told.facts = { marked: isMarked(json), sketchUp: isSketchUp(json) };
+    // a glb of an odd shape (a primitive without POSITION, ...) is still opened: its weight is then not known
+    try { told.triangles = placedTriangles(json); told.unpacked = unpackedBytes(json, size); } catch { told.triangles = undefined; delete told.unpacked; }
+  }
+  return { ...byName, named: byName.order !== null, ...(own && { ...own, label: own.id, order: floorInfo(own.id).order }), ...told };
 }
-// The bytes a glb takes once read: meshopt (EXT_/KHR_meshopt_compression) keeps the
-// unpacked data in a fallback buffer of its own length, and its packed views go.
+// The bytes a glb takes once read: a meshopt-compressed view (EXT_/KHR_meshopt_compression)
+// keeps its packed bytes in the file (the extension's byteLength) and unpacks to the view's own byteLength.
 function unpackedBytes(json, size) {
-  const ext = (o) => o?.extensions?.EXT_meshopt_compression || o?.extensions?.KHR_meshopt_compression;
-  const packed = (json.bufferViews || []).reduce((n, v) => n + (ext(v) && Number.isFinite(ext(v).byteLength) ? ext(v).byteLength : 0), 0);
-  const unpacked = (json.buffers || []).reduce((n, b) => n + (ext(b)?.fallback && Number.isFinite(b.byteLength) ? b.byteLength : 0), 0);
-  return unpacked ? Math.max(size, size - packed + unpacked) : size;
+  const ext = (v) => v?.extensions?.EXT_meshopt_compression || v?.extensions?.KHR_meshopt_compression;
+  let grow = 0;
+  for (const v of Array.isArray(json.bufferViews) ? json.bufferViews : []) {
+    const e = ext(v);
+    if (e && Number.isFinite(e.byteLength) && Number.isFinite(v.byteLength)) grow += v.byteLength - e.byteLength;
+  }
+  return Math.max(size, size + grow);
 }
 
 function sortFloors(list) {
