@@ -531,6 +531,57 @@ test.describe('viewer.html: F. operations blocked in Viewer', () => {
   });
 });
 
+// 3D model sets (glb, docs/Project_3D_Models.md): viewer.html shows a project's sets and
+// 「🚶 歩いて見る」 only. The Editor controls are rendered with .editor-only, and every one
+// of them is guarded in script.js as well, so a bypass changes nothing.
+test.describe('viewer.html: 3D model sets are walk-only', () => {
+  async function zipWithSet() {
+    const JSZip = require('jszip');
+    const zip = new JSZip();
+    const glb = (n) => fs.readFileSync(path.join(FIXTURES, n));
+    zip.file('project.json', JSON.stringify({
+      appVersion: '2.23.0', projectName: '架空プロジェクト：3Dモデル',
+      scenes: [{ id: 'fx-scene', name: '架空シーン', fileName: 'fixture-a.png', flipped: false }],
+      models: [{ id: 'fxm1', name: '架空の建物', mode: 'shape', files: [{ fileName: 'shape_1F.glb', size: glb('shape_1F.glb').length }, { fileName: 'shape_2F.glb', size: glb('shape_2F.glb').length }] }],
+    }));
+    zip.file('panoramas/fixture-a.png', fs.readFileSync(FIXTURE_A));
+    zip.file('models/fxm1/shape_1F.glb', glb('shape_1F.glb'), { compression: 'STORE' });
+    zip.file('models/fxm1/shape_2F.glb', glb('shape_2F.glb'), { compression: 'STORE' });
+    return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  }
+
+  test('a ZIP with a set opens; the set can be walked but not changed, even past the hidden controls', async ({ page }) => {
+    const errors = await gotoViewerHtml(page);
+    await page.locator('#zip-import-input').setInputFiles({ name: 'project.zip', mimeType: 'application/zip', buffer: await zipWithSet() });
+    const rows = page.locator('#model-list-el .model-item');
+    await expect(rows).toHaveCount(1);
+    await expect(page.locator('#model-add-btn')).toHaveCount(0);
+    await expect(page.locator('#walk-btn')).toBeVisible();
+    for (const sel of ['.model-mode', '.model-more-btn', '.model-del-btn']) await expect(rows.locator(sel)).toBeHidden();
+    // bypasses: delete, a new way to open, a new set from the hidden picker
+    await rows.locator('.model-del-btn').dispatchEvent('click');
+    await rows.locator('.model-mode').evaluate((e) => { e.value = 'baked'; e.dispatchEvent(new Event('change')); });
+    await page.locator('#model-pick-input').setInputFiles(path.join(FIXTURES, 'tiny-room.glb'));
+    await expect(rows).toHaveCount(1);
+    await expect(dirtyIndicator(page)).toBeHidden();
+    const [viewer] = await Promise.all([page.waitForEvent('popup'), page.locator('#walk-btn').click()]);
+    await viewer.waitForFunction(() => window.__gw && window.__gw.loaded && !window.__gw.loading, null, { timeout: 20000 });
+    expect(await viewer.evaluate(() => [window.__gw.handoff.mode, window.__gw.floors.map((f) => f.label)])).toEqual(['shape', ['1F', '2F']]);
+    expectNoErrors(errors);
+  });
+
+  test('a glb dropped while viewing only opens in the 3D viewer: no 「プロジェクトに入れる」', async ({ page }) => {
+    const errors = await gotoViewerHtml(page);
+    await page.locator('#file-input').setInputFiles(FIXTURE_A);
+    await expect(sceneItems(page)).toHaveCount(1);
+    await page.locator('#file-input').setInputFiles(path.join(FIXTURES, 'tiny-room.glb'));
+    await expect(page.locator('#glb-open-modal')).toBeVisible();
+    await expect(page.locator('#glb-add-btn')).toBeHidden();
+    await expect(sceneItems(page)).toHaveCount(1);
+    expectNoErrors(errors);
+  });
+});
+
 test.describe('viewer.html: index.html Editor regression (existing tests already cover this; single confirmation here)', () => {
   test("index.html's own Editor-mode scene rename still works (viewer.html changes did not regress index.html)", async ({ page }) => {
     // Full Editor-mode coverage already lives in scene-rename-history.spec.js
