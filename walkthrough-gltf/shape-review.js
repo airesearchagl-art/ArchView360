@@ -324,7 +324,7 @@ export function createShapeReview(host) {
     parts = []; selected = null; taps = []; materials.clear(); extent = null; doors.clear(); shutters.clear(); held.clear();
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
-    document.body.classList.remove('sr-on', 'sr-folded');
+    document.body.classList.remove('sr-on');
   }
 
   function clear(group) {
@@ -883,7 +883,7 @@ export function createShapeReview(host) {
       window.addEventListener('resize', under);
     }
     if (folded === null) folded = !!window.matchMedia?.('(max-width: 640px), (max-height: 500px) and (pointer: coarse)').matches; // a phone, upright or on its side
-    panel.classList.toggle('sr-folded', folded); document.body.classList.toggle('sr-folded', folded);
+    panel.classList.toggle('sr-folded', folded);
     const keep = panel.scrollTop;
     const focus = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.k : null;
     panel.hidden = false;
@@ -902,7 +902,7 @@ export function createShapeReview(host) {
     panel.replaceChildren(
       el('div', { className: 'sr-head' }, el('span', { className: 'sr-title' }, '形状確認'),
         el('button', { type: 'button', 'data-k': 'walk', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く'),
-        el('button', { type: 'button', 'data-k': 'fold', 'aria-expanded': String(!folded), title: folded ? 'パネルを開きます' : 'パネルをたたみ、この行だけ残します',
+        el('button', { type: 'button', 'data-k': 'fold', 'aria-controls': 'sr', 'aria-expanded': String(!folded), title: folded ? 'パネルを開きます' : 'パネルをたたみ、この行だけ残します',
           on: { click: () => { folded = !folded; refresh(); place(); } } }, folded ? '開く' : 'たたむ')),
       el('p', { className: 'sr-help', 'data-help': walking ? 'walk' : 'orbit' }, el('span', { className: 'gw-m' }, help[0][0]), el('span', { className: 'gw-t' }, help[1][0])),
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),

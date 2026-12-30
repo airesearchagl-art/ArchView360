@@ -186,6 +186,31 @@ test.describe('tablet (810 x 1080, touch)', () => {
     expect(errors).toEqual([]);
   });
 
+  test('B: the pad lets go when the window loses the focus or the page is hidden', async ({ page }) => {
+    const errors = await open(page, [bakedRoom()], { mode: 'baked' });
+    await expect.poll(() => shown(page, '#gw-pad')).toBe(true);
+    const still = async () => { const a = await pose(page); await page.waitForTimeout(300); const b = await pose(page); return Math.hypot(b.x - a.x, b.z - a.z) < 0.02; };
+    for (const away of [
+      () => page.evaluate(() => window.dispatchEvent(new Event('blur'))),
+      () => page.evaluate(() => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); }),
+    ]) {
+      const cdp = await page.context().newCDPSession(page);
+      const b = await box(page, '#gw-pad [data-move=KeyW]');
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: b.l + b.w / 2, y: b.t + b.h / 2, id: 1 }] }); // held, not let go
+      await expect(page.locator('#gw-pad [data-move=KeyW]')).toHaveClass(/gw-held/);
+      expect(await still()).toBe(false); // walking
+      await away();
+      await expect(page.locator('#gw-pad button.gw-held')).toHaveCount(0);
+      expect(await still()).toBe(true); // stopped, though the finger is still down
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await cdp.detach();
+      await page.evaluate(() => { delete document.hidden; });
+    }
+    await hold(page, '#gw-pad [data-move=KeyW]', 400); // and it walks again on the next touch
+    await expect(page.locator('#gw-pad button.gw-held')).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
   test('B: the pad climbs a stair as the keys do (floors and steps are followed the same way)', async ({ page }) => {
     const { twoStoreyGlb } = require('../fixtures/make-gltf-fixtures.js');
     const errors = await open(page, [glb('two-storey-1F.glb', twoStoreyGlb('1F'))], { query: '#start=-2.5,0,2.5,-90' }); // at the foot of the stair, facing +x
@@ -299,6 +324,34 @@ test.describe('PC (1280 x 800, mouse)', () => {
   });
 });
 
+// ------------------------------------------------------------------ the flat page of the Quest browser
+// Its controller points like a finger (app.js NO_BUTTON), so the help is the one for fingers and the
+// pad is there while walking (the pointer can press it). The help for VR is there as it always was.
+const VR_LINES = ['VR: 左スティック 移動 ／ 右スティック左右 回転 ／ 右トリガー: 指した床へ移動 ／ B・Y: 開始位置へ', 'VR の階の切り替え: 左手の上のパネルを右コントローラーで指して右トリガー'];
+test.describe('the flat page of the Quest 3 browser (OculusBrowser)', () => {
+  test.use({ viewport: { width: 1280, height: 720 }, userAgent: 'Mozilla/5.0 (X11; Linux x86_64; Quest 3) AppleWebKit/537.36 (KHTML, like Gecko) OculusBrowser/37.0.0.0.0 SamsungBrowser/4.0 Chrome/132.0.0.0 VR Safari/537.36' });
+  test('the help for VR is shown, as before; the help for fingers and the pad while walking', async ({ page }) => {
+    const errors = await open(page, [bakedRoom()], { mode: 'baked' });
+    await expect(page.locator('body')).toHaveClass(/gw-touch/);
+    const text = await page.locator('#gw-help').evaluate((e) => e.innerText);
+    for (const line of VR_LINES) expect(text).toContain(line);
+    await expect(page.locator('#gw-help .gw-vr')).toBeVisible();
+    await expect(page.locator('#gw-help .gw-t')).toBeVisible();
+    await expect(page.locator('#gw-help .gw-m')).toBeHidden();
+    expect(await shown(page, '#gw-pad')).toBe(true);
+    expect(overlap(await box(page, '#gw-help'), await box(page, '#gw-pad'))).toBe(0);
+    expect(errors).toEqual([]);
+  });
+});
+
+test.describe('PC: the help as it was', () => {
+  test('with a mouse, the help reads exactly as before (the mouse lines, then the VR lines)', async ({ page }) => {
+    await open(page, [bakedRoom()], { mode: 'baked' });
+    await expect(page.locator('body')).not.toHaveClass(/gw-touch/);
+    expect(await page.locator('#gw-help').evaluate((e) => e.innerText.trim())).toBe(['ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ 床を右クリック（タッチはダブルタップ）: そこへ移動 ／ 上の 1F・2F…: 階の切り替え', ...VR_LINES].join('\n'));
+  });
+});
+
 test.describe('PC (1920 x 1080)', () => {
   test.use({ viewport: { width: 1920, height: 1080 } });
   test('5: every scene fits: no arrows', async ({ page }) => {
@@ -379,6 +432,37 @@ test.describe('1: where walking starts', () => {
     const s = await startOf(page);
     expect(s).toMatchObject({ x: 2, y: 0, z: -3, auto: 'url' });
     expect(s.yaw).toBeCloseTo(Math.PI / 4, 9);
+  });
+
+  // Faces that reach far past the floors (here 1 km, slanted, crossing the room at eye level) are cut to
+  // the grid over the floors: the search stays short (it took 10 s before), and its answer is kept.
+  test('a far-reaching slanted face: the start search stays short and is not thrown away', async ({ page }) => {
+    await page.addInitScript(() => { window.__long = []; try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long.push(e.duration); }).observe({ type: 'longtask', buffered: true }); } catch { /* no long tasks here */ } });
+    const errors = await open(page, [startFile('probe')]);
+    expect(Math.max(0, ...(await page.evaluate(() => window.__long)))).toBeLessThan(3000); // no long freeze
+    const s = await startOf(page); const search = await page.evaluate(() => window.__gw.openStart);
+    expect(s.auto).toBe('floor');
+    expect(search.end).not.toBe('time');
+    expect(search.ms).toBeLessThan(2000);
+    expect(errors).toEqual([]);
+  });
+
+  test('when the search runs out of time, the start is the one it always was', async ({ page }) => {
+    await page.goto('/walkthrough-gltf.html'); await page.waitForFunction(() => window.__gw && window.__gw.ready);
+    await page.evaluate(() => { window.__gw.openMs = 0; });
+    await page.setInputFiles('#gw-input', [startFile('small')]); await settled(page);
+    expect(await page.evaluate(() => window.__gw.openStart.end)).toBe('time');
+    const s = await startOf(page);
+    expect(s).toMatchObject({ auto: 'floor', pick: 'centre', yaw: 0 });
+    expect(s.clear).toBeUndefined();
+    // the same room with time enough: the better start (the middle, looking across), so the cap was what changed it
+    await page.evaluate(() => { window.__gw.openMs = null; });
+    await page.goto('/walkthrough-gltf.html'); await page.waitForFunction(() => window.__gw && window.__gw.ready);
+    await page.setInputFiles('#gw-input', [startFile('small')]); await settled(page);
+    expect(await page.evaluate(() => window.__gw.openStart.end)).toBe('open');
+    const t = await startOf(page);
+    expect(t.pick).toBe('open');
+    expect([t.x, t.z]).toEqual([s.x, s.z]);
   });
 
   test('the baked mode starts in the open too', async ({ page }) => {

@@ -7,6 +7,8 @@
 //   closet     a room of 0.9 m x 0.9 m: too small for a better start, so the start is as before
 //   stacked1F / stacked2F  two floors with different rooms, for 「階を重ねる」 (2F at 3000)
 //   nofloor    upright panels only: nothing to stand on
+//   probe      a room of 40 m x 40 m crossed by 4 steep triangles (two diagonal faces) at eye level that
+//              reach 1 km out on every side, far past the floors: the start search must cut them to its grid
 import { box, pack } from './make-standard-glb.mjs';
 
 const H = 2700; const T = 150; // room height, wall thickness
@@ -41,6 +43,14 @@ export const MODELS = {
   stacked1F: () => ({ level: '1F', parts: room(0, 0, 10000, 3000, 0, [], 'A').concat(room(0, 3300, 4000, 4000, 0, [], 'B')) }),
   stacked2F: () => ({ level: '2F', fl: 3000, parts: room(0, 0, 4000, 7300, 3000, [], 'C').concat(room(4300, 0, 5700, 7300, 3000, [], 'D')).map(([id, c, b]) => [`${id}-2`, c, b]) }),
   nofloor: () => ({ level: '1F', faces: true, parts: [['P1', '壁', [0, 0, 0, 4000, 0, 2700]], ['P2', '壁', [0, 3000, 0, 4000, 0, 2700]]] }),
+  probe: () => {
+    // A face through the middle of the room, along u (on the plan, diagonal) and w (slanted up at 55°,
+    // so it is no floor), from 500 below the floor to 3000 above it, 1 km out along u both ways.
+    const c = [20000, 20000, 0]; const R = 1e6 * Math.SQRT2; const W = Math.sqrt(6);
+    const at = (u, w, a, b) => c.map((v, k) => v + a * u[k] / Math.SQRT2 + b * w[k] / W);
+    const face = (u, w) => { const [b0, b1] = [-500 * W / 2, 3000 * W / 2]; const q = [at(u, w, -R, b0), at(u, w, R, b0), at(u, w, R, b1), at(u, w, -R, b1)]; return [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]; };
+    return { level: '1F', parts: room(0, 0, 40000, 40000).concat([['X1', '壁', { tris: face([1, 1, 0], [-1, 1, 2]) }], ['X2', '壁', { tris: face([1, -1, 0], [1, 1, 2]) }]]) };
+  },
 };
 
 const COLORS = { 床: [0.55, 0.55, 0.58], 天井: [0.9, 0.9, 0.9], 壁: [0.82, 0.8, 0.76], 家具: [0.55, 0.38, 0.22] };
@@ -51,9 +61,11 @@ export function startGlb(name) {
   const view = (b) => { const pad = (4 - (size % 4)) % 4; if (pad) { bin.push(Buffer.alloc(pad)); size += pad; } views.push({ buffer: 0, byteOffset: size, byteLength: b.length }); bin.push(b); size += b.length; return views.length - 1; };
   const add = (a, type) => { const n = { SCALAR: 1, VEC3: 3 }[type]; accessors.push({ bufferView: view(Buffer.from(a.buffer)), componentType: a instanceof Uint32Array ? 5125 : 5126, count: a.length / n, type, ...(type === 'VEC3' ? { min: [0, 1, 2].map((k) => Math.min(...a.filter((_, i) => i % 3 === k))), max: [0, 1, 2].map((k) => Math.max(...a.filter((_, i) => i % 3 === k))) } : {}) }); return accessors.length - 1; };
   for (const [id, category, b] of parts) {
-    const [x, y, z, w, d, h] = b;
+    // b: a box [x, y, z, w, d, h], or { tris: [[p, p, p], ...] } (points in mm)
+    const pts = b.tris ? b.tris.flat() : null;
+    const [x, y, z, w, d, h] = pts ? [0, 1, 2].map((k) => Math.min(...pts.map((p) => p[k]))).concat([0, 1, 2].map((k) => Math.max(...pts.map((p) => p[k])) - Math.min(...pts.map((p) => p[k])))) : b;
     // an upright panel (no thickness): one face, both sides drawn
-    const list = faces ? [{ outer: [[x, y, z], [x + w, y + d, z], [x + w, y + d, z + h], [x, y, z + h]] }] : box(x, y, z, w, d, h);
+    const list = pts ? b.tris.map((t) => ({ outer: t })) : faces ? [{ outer: [[x, y, z], [x + w, y + d, z], [x + w, y + d, z + h], [x, y, z + h]] }] : box(x, y, z, w, d, h);
     const pos = []; const nor = []; const idx = [];
     for (const { outer } of list) {
       const [a, p, c] = outer; const u = p.map((v, k) => v - a[k]); const v = c.map((q, k) => q - p[k]);

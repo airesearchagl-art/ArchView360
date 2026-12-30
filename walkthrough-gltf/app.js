@@ -70,6 +70,8 @@ const debug = {
   materials: 0, textures: 0, ktx2Textures: 0, unlitConverted: 0, start: null, xrSupported: null,
   usedExtensions: [], floors: [], currentFloor: null, floorStatus: null, floorIndex: null,
   kind: null,
+  openStart: null, // how the search for an open start ended: { end: 'open' | 'none' | 'time' | 'triangles', ms }
+  openMs: null,    // tests only: a shorter time for that search than OPEN.ms
 };
 window.__gw = debug;
 
@@ -404,28 +406,56 @@ function autoStart(root, height, solids = false) {
 // kept where it has room (1 m around the eye), and so is looking north where the floor is seen
 // that way (2.5 m). Null when nothing is to be changed, or when it cannot be told well (too many
 // triangles, nothing open, too little room): then the start is exactly as before.
-const OPEN = { lo: 0.25, hi: 1.9, keep: 1.0, minClear: 0.6, good: 2.0, minAhead: 1.5, seen: 2.5, far: 30, dirs: 32, maxTriangles: 3e6, maxCells: 4e5, ms: 1500 };
+// The search keeps to the grid over the floors (floorIndex.bounds): what reaches beyond it (a far
+// slanted face) is cut to it, so its work is never more than the grid. The clock is looked at every
+// few thousand steps of work, not only after a whole mesh, and the search gives up early when it is
+// plainly going to take longer than its time (a slow device, or very many triangles).
+const OPEN = { lo: 0.25, hi: 1.9, keep: 1.0, minClear: 0.6, good: 2.0, minAhead: 1.5, seen: 2.5, far: 30, dirs: 32, maxTriangles: 3e6, maxCells: 4e5, ms: 1500, every: 4096 };
 function openStart(level, cx, cz) {
-  if (!floorIndex || level.length < 4) return null;
   const t0 = performance.now();
+  const ms = Number.isFinite(debug.openMs) ? debug.openMs : OPEN.ms;
+  const said = (end, out = null) => { debug.openStart = { end, ms: Math.round(performance.now() - t0) }; return out; };
+  if (!floorIndex || level.length < 4) return said('none');
+  const r = openSearch(level, t0, ms);
+  return r === 'time' || r === 'triangles' ? said(r) : said(r ? 'open' : 'none', r);
+}
+function openSearch(level, t0, ms) {
   const y0 = level[0].y; const lo = y0 + OPEN.lo; const hi = y0 + OPEN.hi;
   const { minX, maxX, minZ, maxZ } = floorIndex.bounds;
   const cell = Math.max(0.1, Math.sqrt(((maxX - minX) * (maxZ - minZ)) / OPEN.maxCells));
   const nx = Math.floor((maxX - minX) / cell) + 1; const nz = Math.floor((maxZ - minZ) / cell) + 1;
   const occ = new Uint8Array(nx * nz);
   const mark = (x, z) => { const i = Math.floor((x - minX) / cell); const j = Math.floor((z - minZ) / cell); if (i >= 0 && j >= 0 && i < nx && j < nz) occ[j * nx + i] = 1; };
+  const gx1 = minX + nx * cell; const gz1 = minZ + nz * cell; // the far edges of the grid
+  // The part [a, b] of the segment p + t (q - p), 0 <= t <= 1, that lies over the grid, or null.
+  const overGrid = (p, q) => {
+    let a = 0; let b = 1;
+    for (const [o, d, lo, hi] of [[p[0], q[0] - p[0], minX, gx1], [p[2], q[2] - p[2], minZ, gz1]]) {
+      if (Math.abs(d) < 1e-12) { if (o < lo || o > hi) return null; continue; }
+      let s0 = (lo - o) / d; let s1 = (hi - o) / d; if (s0 > s1) [s0, s1] = [s1, s0];
+      a = Math.max(a, s0); b = Math.min(b, s1); if (a > b) return null;
+    }
+    return [a, b];
+  };
+  let work = 0; let due = OPEN.every; let done = 0; // steps of work so far, when the clock is looked at next, triangles done
+  const late = () => { // past the time, or plainly going to be (given how far it has come)
+    due = work + OPEN.every;
+    const spent = performance.now() - t0;
+    return spent > ms || (spent > ms / 6 && done > 0 && spent * (total / done) > 2 * ms);
+  };
   const meshes = floorMeshes.filter((o) => o.visible && review.drawn(o));
   let total = 0;
   for (const m of meshes) { const g = m.geometry; total += (g.index ? g.index.count : g.attributes.position?.count || 0) / 3; }
-  if (total > OPEN.maxTriangles) return null;
+  if (total > OPEN.maxTriangles) return 'triangles';
   const box = new THREE.Box3(); const v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
   for (const m of meshes) {
     const g = m.geometry; const pos = g.attributes.position; if (!pos) continue;
     if (!g.boundingBox) g.computeBoundingBox();
     box.copy(g.boundingBox).applyMatrix4(m.matrixWorld);
-    if (box.max.y < lo || box.min.y > hi) continue; // nothing of it at eye level
     const idx = g.index; const n = Math.floor((idx ? idx.count : pos.count) / 3);
-    for (let t = 0; t < n; t++) {
+    if (box.max.y < lo || box.min.y > hi) { done += n; continue; } // nothing of it at eye level
+    for (let t = 0; t < n; t++, done++) {
+      if (++work >= due && late()) return 'time';
       for (let k = 0; k < 3; k++) v[k].fromBufferAttribute(pos, idx ? idx.getX(3 * t + k) : 3 * t + k).applyMatrix4(m.matrixWorld);
       const ylo = Math.min(v[0].y, v[1].y, v[2].y); const yhi = Math.max(v[0].y, v[1].y, v[2].y);
       if (yhi < lo || ylo > hi) continue;
@@ -445,20 +475,30 @@ function openStart(level, cx, cz) {
       for (let a = 0; a < poly.length; a++) {
         const p = poly[a]; const q = poly[(a + 1) % poly.length];
         const steps = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[2] - p[2]) / (cell / 2)));
-        for (let s = 0; s <= steps; s++) mark(p[0] + (q[0] - p[0]) * s / steps, p[2] + (q[2] - p[2]) * s / steps);
+        const part = overGrid(p, q); // only the samples over the grid (the same ones as before: the rest marked nothing)
+        if (part) {
+          const s1 = Math.min(steps, Math.floor(part[1] * steps) + 1);
+          const s0 = Math.max(0, Math.ceil(part[0] * steps) - 1);
+          for (let s = s0; s <= s1; s++) mark(p[0] + (q[0] - p[0]) * s / steps, p[2] + (q[2] - p[2]) * s / steps);
+          work += s1 - s0 + 1;
+        }
         x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[2]); z1 = Math.max(z1, p[2]);
       }
       if (poly.length > 2 && (x1 - x0) > cell && (z1 - z0) > cell) { // lying, or slanted: fill it (it is convex)
         let area = 0; for (let a = 0; a < poly.length; a++) { const p = poly[a]; const q = poly[(a + 1) % poly.length]; area += p[0] * q[2] - q[0] * p[2]; }
         const sign = Math.sign(area);
-        if (sign) for (let z = z0 + cell / 2; z < z1; z += cell) for (let x = x0 + cell / 2; x < x1; x += cell) {
+        // The same points as before (x0 + cell / 2 + k cell), but only those over the grid.
+        const first = (a0, lo) => a0 + cell / 2 + Math.max(0, Math.floor((lo - a0 - cell / 2) / cell)) * cell;
+        const zs = first(z0, minZ); const ze = Math.min(z1, gz1); const xs = first(x0, minX); const xe = Math.min(x1, gx1);
+        if (sign && zs < ze && xs < xe) work += Math.ceil((ze - zs) / cell) * Math.ceil((xe - xs) / cell);
+        if (sign) for (let z = zs; z < ze; z += cell) for (let x = xs; x < xe; x += cell) {
           let inside = true;
           for (let a = 0; a < poly.length && inside; a++) { const p = poly[a]; const q = poly[(a + 1) % poly.length]; if (sign * ((q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0])) < 0) inside = false; }
           if (inside) mark(x, z);
         }
       }
     }
-    if (performance.now() - t0 > OPEN.ms) return null;
+    if (performance.now() - t0 > ms) return 'time';
   }
   // Distance to the nearest marked cell (in cells), two passes (chamfer 1 / 1.414).
   const dist = new Float32Array(nx * nz);
@@ -506,7 +546,7 @@ function openStart(level, cx, cz) {
   // North, as before, while the floor is seen ahead that way (or it is open nearly as far as the best way).
   if (ahead[0] >= OPEN.seen || ahead[0] >= 0.9 * ahead[dir]) dir = 0;
   if (best === scored[0] && dir === 0) return null; // nothing to make better: exactly as before
-  if (performance.now() - t0 > OPEN.ms) return null;
+  if (performance.now() - t0 > ms) return 'time';
   const yaw = (dir / OPEN.dirs) * 2 * Math.PI;
   return { x: p.x, y: p.y, z: p.z, yaw: yaw > Math.PI ? yaw - 2 * Math.PI : yaw, clear: +best.c.toFixed(2), ahead: +ahead[dir].toFixed(2) };
 }
@@ -848,6 +888,7 @@ function standOn(f, useHash = false) {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(modelKey) || 'null'); } catch { saved = null; }
   const fromUrl = useHash ? startFromHash() : null;
+  debug.openStart = null;
   startPose = fromUrl || (saved && Number.isFinite(saved.x) ? { ...saved, auto: 'saved' } : autoStart(model, review.together ? f.height : undefined, debug.kind !== 'baked'));
   debug.start = { ...startPose };
   applyPose(startPose);
@@ -1175,12 +1216,18 @@ for (const [code, text, label] of [['KeyW', '▲', '前へ'], ['KeyA', '◀', '�
   pad.appendChild(b);
 }
 document.body.appendChild(pad);
+// Let go of every button of the pad (as the keys are let go of on blur): the window lost the focus, the
+// page was hidden (another app, a locked screen), or walking ended. A finger still on a button then
+// moves nothing until it is put down again.
+function releasePad() { padKeys.clear(); for (const b of pad.children) { b.classList.remove('gw-held'); delete b.dataset.finger; } }
+window.addEventListener('blur', releasePad);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releasePad(); });
 let walkShown = false;
 function walkState() { // once per frame: is someone walking on the flat page now?
   const now = !!model && !!debug.loaded && !xrActive() && !state.toXr && (!review.active || review.walking);
   if (now === walkShown) return;
   walkShown = now; document.body.classList.toggle('gw-walk', now);
-  if (!now) { padKeys.clear(); for (const b of pad.children) { b.classList.remove('gw-held'); delete b.dataset.finger; } }
+  if (!now) releasePad();
 }
 // How far down the top bar reaches (it takes more rows on a narrow screen): the panel of the shape
 // review and the messages are put below it.

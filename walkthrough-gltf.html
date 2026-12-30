@@ -52,7 +52,8 @@
     #gw-help { position: fixed; right: 8px; bottom: 8px; z-index: 2; pointer-events: none; font-size: 11px; color: #bbb; text-align: right;
       background: rgba(0,0,0,.45); padding: 6px 8px; border-radius: 6px; white-space: pre-line; }
     /* Touch (a coarse pointer, or a finger was seen: body.gw-touch). The help says what fingers do;
-       while walking (body.gw-walk) a pad of four buttons at the bottom left moves like W A S D. */
+       while walking (body.gw-walk) a pad of four buttons at the bottom left moves like W A S D.
+       The lines for VR (.gw-vr) are always there, with a mouse or with fingers, as they always were. */
     .gw-t { display: none; }
     body.gw-touch .gw-t { display: inline; }
     body.gw-touch .gw-m { display: none; }
@@ -113,8 +114,9 @@
   <div id="gw-msg" role="status"></div>
   <div id="gw-stats"></div>
   <div id="gw-help"><span class="gw-m">ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ 床を右クリック（タッチはダブルタップ）: そこへ移動 ／ 上の 1F・2F…: 階の切り替え
-VR: 左スティック 移動 ／ 右スティック左右 回転 ／ 右トリガー: 指した床へ移動 ／ B・Y: 開始位置へ
-VR の階の切り替え: 左手の上のパネルを右コントローラーで指して右トリガー</span><span class="gw-t">1本指: 見回す ／ ダブルタップ: そこへ移動 ／ 左下のボタン: 歩く</span></div>
+</span><span class="gw-t">1本指: 見回す ／ ダブルタップ: そこへ移動 ／ 左下のボタン: 歩く
+</span><span class="gw-vr">VR: 左スティック 移動 ／ 右スティック左右 回転 ／ 右トリガー: 指した床へ移動 ／ B・Y: 開始位置へ
+VR の階の切り替え: 左手の上のパネルを右コントローラーで指して右トリガー</span></div>
   <script type="module" src="walkthrough-gltf/app.js"></script>
 </body>
 </html>
