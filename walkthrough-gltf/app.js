@@ -391,7 +391,124 @@ function autoStart(root, height, solids = false) {
   const cz = level.reduce((s, p) => s + p.z, 0) / level.length;
   level.sort((p, q) => (p.x - cx) ** 2 + (p.z - cz) ** 2 - ((q.x - cx) ** 2 + (q.z - cz) ** 2));
   const p = level[0];
-  return { x: p.x, y: p.y, z: p.z, yaw: 0, auto: 'floor' };
+  let open = null;
+  try { open = openStart(level, cx, cz); } catch { open = null; } // anything odd: the start as it always was
+  if (open) return { x: open.x, y: open.y, z: open.z, yaw: open.yaw, auto: 'floor', pick: 'open', clear: open.clear, ahead: open.ahead };
+  return { x: p.x, y: p.y, z: p.z, yaw: 0, auto: 'floor', pick: 'centre' };
+}
+
+// The start above, made better when it needs to be: not right in front of a wall or a door, but where
+// there is room around the eye, looking the way that is open longest, so that the floor is seen
+// ahead. What stands at eye level (walls, doors, shelves, a table) is put in a 2D grid over the
+// floor level, and every candidate gets its distance to the nearest of it. The start as it was is
+// kept where it has room (1 m around the eye), and so is looking north where the floor is seen
+// that way (2.5 m). Null when nothing is to be changed, or when it cannot be told well (too many
+// triangles, nothing open, too little room): then the start is exactly as before.
+const OPEN = { lo: 0.25, hi: 1.9, keep: 1.0, minClear: 0.6, good: 2.0, minAhead: 1.5, seen: 2.5, far: 30, dirs: 32, maxTriangles: 3e6, maxCells: 4e5, ms: 1500 };
+function openStart(level, cx, cz) {
+  if (!floorIndex || level.length < 4) return null;
+  const t0 = performance.now();
+  const y0 = level[0].y; const lo = y0 + OPEN.lo; const hi = y0 + OPEN.hi;
+  const { minX, maxX, minZ, maxZ } = floorIndex.bounds;
+  const cell = Math.max(0.1, Math.sqrt(((maxX - minX) * (maxZ - minZ)) / OPEN.maxCells));
+  const nx = Math.floor((maxX - minX) / cell) + 1; const nz = Math.floor((maxZ - minZ) / cell) + 1;
+  const occ = new Uint8Array(nx * nz);
+  const mark = (x, z) => { const i = Math.floor((x - minX) / cell); const j = Math.floor((z - minZ) / cell); if (i >= 0 && j >= 0 && i < nx && j < nz) occ[j * nx + i] = 1; };
+  const meshes = floorMeshes.filter((o) => o.visible && review.drawn(o));
+  let total = 0;
+  for (const m of meshes) { const g = m.geometry; total += (g.index ? g.index.count : g.attributes.position?.count || 0) / 3; }
+  if (total > OPEN.maxTriangles) return null;
+  const box = new THREE.Box3(); const v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  for (const m of meshes) {
+    const g = m.geometry; const pos = g.attributes.position; if (!pos) continue;
+    if (!g.boundingBox) g.computeBoundingBox();
+    box.copy(g.boundingBox).applyMatrix4(m.matrixWorld);
+    if (box.max.y < lo || box.min.y > hi) continue; // nothing of it at eye level
+    const idx = g.index; const n = Math.floor((idx ? idx.count : pos.count) / 3);
+    for (let t = 0; t < n; t++) {
+      for (let k = 0; k < 3; k++) v[k].fromBufferAttribute(pos, idx ? idx.getX(3 * t + k) : 3 * t + k).applyMatrix4(m.matrixWorld);
+      const ylo = Math.min(v[0].y, v[1].y, v[2].y); const yhi = Math.max(v[0].y, v[1].y, v[2].y);
+      if (yhi < lo || ylo > hi) continue;
+      // the part of the triangle between lo and hi, seen from above: its outline, and inside it
+      let poly = v.map((p) => [p.x, p.y, p.z]);
+      for (const [h, keep] of [[lo, 1], [hi, -1]]) {
+        const out = [];
+        for (let a = 0; a < poly.length; a++) {
+          const p = poly[a]; const q = poly[(a + 1) % poly.length]; const pin = keep * (p[1] - h) >= 0; const qin = keep * (q[1] - h) >= 0;
+          if (pin) out.push(p);
+          if (pin !== qin) { const s = (h - p[1]) / (q[1] - p[1]); out.push([p[0] + s * (q[0] - p[0]), h, p[2] + s * (q[2] - p[2])]); }
+        }
+        poly = out; if (poly.length < 2) break;
+      }
+      if (poly.length < 2) continue;
+      let x0 = Infinity; let x1 = -Infinity; let z0 = Infinity; let z1 = -Infinity;
+      for (let a = 0; a < poly.length; a++) {
+        const p = poly[a]; const q = poly[(a + 1) % poly.length];
+        const steps = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[2] - p[2]) / (cell / 2)));
+        for (let s = 0; s <= steps; s++) mark(p[0] + (q[0] - p[0]) * s / steps, p[2] + (q[2] - p[2]) * s / steps);
+        x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); z0 = Math.min(z0, p[2]); z1 = Math.max(z1, p[2]);
+      }
+      if (poly.length > 2 && (x1 - x0) > cell && (z1 - z0) > cell) { // lying, or slanted: fill it (it is convex)
+        let area = 0; for (let a = 0; a < poly.length; a++) { const p = poly[a]; const q = poly[(a + 1) % poly.length]; area += p[0] * q[2] - q[0] * p[2]; }
+        const sign = Math.sign(area);
+        if (sign) for (let z = z0 + cell / 2; z < z1; z += cell) for (let x = x0 + cell / 2; x < x1; x += cell) {
+          let inside = true;
+          for (let a = 0; a < poly.length && inside; a++) { const p = poly[a]; const q = poly[(a + 1) % poly.length]; if (sign * ((q[0] - p[0]) * (z - p[2]) - (q[2] - p[2]) * (x - p[0])) < 0) inside = false; }
+          if (inside) mark(x, z);
+        }
+      }
+    }
+    if (performance.now() - t0 > OPEN.ms) return null;
+  }
+  // Distance to the nearest marked cell (in cells), two passes (chamfer 1 / 1.414).
+  const dist = new Float32Array(nx * nz);
+  for (let k = 0; k < dist.length; k++) dist[k] = occ[k] ? 0 : 1e9;
+  const D = Math.SQRT2;
+  for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+    const k = j * nx + i; let d = dist[k]; if (!d) continue;
+    if (i > 0) d = Math.min(d, dist[k - 1] + 1);
+    if (j > 0) { d = Math.min(d, dist[k - nx] + 1); if (i > 0) d = Math.min(d, dist[k - nx - 1] + D); if (i < nx - 1) d = Math.min(d, dist[k - nx + 1] + D); }
+    dist[k] = d;
+  }
+  for (let j = nz - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) {
+    const k = j * nx + i; let d = dist[k]; if (!d) continue;
+    if (i < nx - 1) d = Math.min(d, dist[k + 1] + 1);
+    if (j < nz - 1) { d = Math.min(d, dist[k + nx] + 1); if (i < nx - 1) d = Math.min(d, dist[k + nx + 1] + D); if (i > 0) d = Math.min(d, dist[k + nx - 1] + D); }
+    dist[k] = d;
+  }
+  const at = (x, z) => { const i = Math.floor((x - minX) / cell); const j = Math.floor((z - minZ) / cell); return i >= 0 && j >= 0 && i < nx && j < nz ? j * nx + i : -1; };
+  const clearOf = (x, z) => { const k = at(x, z); return k < 0 ? 0 : Math.min(dist[k] * cell, 50); };
+  // The start as it always was (level[0], the nearest to the middle) stays where it has room enough.
+  const scored = level.map((q) => ({ q, c: clearOf(q.x, q.z) }));
+  let best = scored[0];
+  if (best.c < OPEN.keep) {
+    const most = scored.reduce((m, s) => Math.max(m, s.c), 0);
+    if (most < OPEN.minClear) return null; // nowhere with room around the eye
+    // Enough room is enough: among the places with nearly the most of it, the one nearest the middle.
+    const enough = Math.min(most, OPEN.good) * 0.9;
+    best = scored.filter((s) => s.c >= enough)[0]; // level is sorted by the distance to the middle
+  }
+  // How far one can see along the floor in each direction: up to something at eye level, or where the floor ends.
+  const p = best.q; const far = [];
+  for (let d = 0; d < OPEN.dirs; d++) {
+    const yaw = (d / OPEN.dirs) * 2 * Math.PI; const dx = -Math.sin(yaw); const dz = -Math.cos(yaw);
+    let s = 0; let floorAt = 0;
+    for (; s < OPEN.far; s += cell / 2) {
+      const x = p.x + dx * s; const z = p.z + dz * s; const k = at(x, z);
+      if (k < 0 || occ[k]) break;
+      if (s - floorAt >= 0.25) { if (floorIndex.highestUp(x, z, p.y - SPEC.maxStep, p.y + SPEC.maxStep) === null) break; floorAt = s; }
+    }
+    far.push(s);
+  }
+  const ahead = far.map((_, d) => Math.min(far[(d + OPEN.dirs - 1) % OPEN.dirs], far[d], far[(d + 1) % OPEN.dirs])); // not a thin gap
+  let dir = 0; for (let d = 1; d < OPEN.dirs; d++) if (ahead[d] > ahead[dir]) dir = d;
+  if (ahead[dir] < OPEN.minAhead) return null;
+  // North, as before, while the floor is seen ahead that way (or it is open nearly as far as the best way).
+  if (ahead[0] >= OPEN.seen || ahead[0] >= 0.9 * ahead[dir]) dir = 0;
+  if (best === scored[0] && dir === 0) return null; // nothing to make better: exactly as before
+  if (performance.now() - t0 > OPEN.ms) return null;
+  const yaw = (dir / OPEN.dirs) * 2 * Math.PI;
+  return { x: p.x, y: p.y, z: p.z, yaw: yaw > Math.PI ? yaw - 2 * Math.PI : yaw, clear: +best.c.toFixed(2), ahead: +ahead[dir].toFixed(2) };
 }
 
 // #start=x,y,z[,yawDeg] in glTF metres (y up), e.g. from a known camera position.
@@ -1014,8 +1131,9 @@ const _right = new THREE.Vector3();
 const _move = new THREE.Vector3();
 
 function desktopMove(dt) {
-  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
-  const s = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  const held = (k) => keys.has(k) || padKeys.has(k); // the keyboard, or the pad on a touch screen
+  const f = (held('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (held('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+  const s = (held('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (held('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
   if (!f && !s) return false;
   const speed = SPEC.moveSpeed * (keys.has('ShiftLeft') || keys.has('ShiftRight') ? SPEC.fastFactor : 1);
   _fwd.set(-Math.sin(rig.rotation.y), 0, -Math.cos(rig.rotation.y));
@@ -1024,6 +1142,52 @@ function desktopMove(dt) {
   walk(_move.x * speed * dt, _move.z * speed * dt);
   return true;
 }
+
+// ---------------------------------------------------------------- touch screens
+// A phone or a tablet (a coarse pointer, or a finger was seen on a screen that also has a mouse):
+// body.gw-touch, which switches the help to what fingers do. While walking (body.gw-walk) a pad of
+// four buttons at the bottom left moves the same way as W A S D, held down: walk() follows the floor
+// and the steps just as it does for the keys. Not shown with a mouse, while looking from outside, or in VR.
+const coarse = window.matchMedia ? window.matchMedia('(pointer: coarse)') : { matches: false };
+let fingerSeen = false;
+function touchMode() { document.body.classList.toggle('gw-touch', coarse.matches || fingerSeen || NO_BUTTON); }
+window.addEventListener('pointerdown', (e) => {
+  if (e.pointerType === 'touch' || e.pointerType === 'pen') fingerSeen = true;
+  else if (e.pointerType === 'mouse') fingerSeen = false;
+  touchMode();
+}, true);
+coarse.addEventListener?.('change', touchMode);
+touchMode();
+const padKeys = new Set();
+const pad = document.createElement('div');
+pad.id = 'gw-pad'; pad.setAttribute('role', 'group'); pad.setAttribute('aria-label', '歩く');
+for (const [code, text, label] of [['KeyW', '▲', '前へ'], ['KeyA', '◀', '左へ'], ['KeyD', '▶', '右へ'], ['KeyS', '▼', '後ろへ']]) {
+  const b = document.createElement('button');
+  b.type = 'button'; b.dataset.move = code; b.textContent = text; b.setAttribute('aria-label', label); b.tabIndex = -1;
+  const letGo = (e) => { if (e.pointerId !== undefined && b.dataset.finger !== String(e.pointerId)) return; delete b.dataset.finger; padKeys.delete(code); b.classList.remove('gw-held'); };
+  b.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); b.dataset.finger = String(e.pointerId);
+    try { b.setPointerCapture(e.pointerId); } catch { /* the finger is gone already */ }
+    padKeys.add(code); b.classList.add('gw-held');
+  });
+  b.addEventListener('pointerup', letGo); b.addEventListener('pointercancel', letGo); b.addEventListener('lostpointercapture', letGo);
+  b.addEventListener('contextmenu', (e) => e.preventDefault());
+  pad.appendChild(b);
+}
+document.body.appendChild(pad);
+let walkShown = false;
+function walkState() { // once per frame: is someone walking on the flat page now?
+  const now = !!model && !!debug.loaded && !xrActive() && !state.toXr && (!review.active || review.walking);
+  if (now === walkShown) return;
+  walkShown = now; document.body.classList.toggle('gw-walk', now);
+  if (!now) { padKeys.clear(); for (const b of pad.children) { b.classList.remove('gw-held'); delete b.dataset.finger; } }
+}
+// How far down the top bar reaches (it takes more rows on a narrow screen): the panel of the shape
+// review and the messages are put below it.
+const bar = document.querySelector('.gw-bar');
+function barBottom() { if (bar) document.documentElement.style.setProperty('--gw-bar-bottom', `${Math.ceil(bar.getBoundingClientRect().bottom)}px`); }
+if (bar && window.ResizeObserver) new ResizeObserver(barBottom).observe(bar);
+barBottom();
 
 // ---------------------------------------------------------------- VR floor panel
 // A small panel above the left controller (floating in front of the user
@@ -1314,6 +1478,7 @@ renderer.setAnimationLoop(() => {
   else if (!state.simXr) desktopMove(dt);
   easeHeight(dt);
   panel.visible = xrActive() && floors.length >= 2;
+  walkState();
   debug.floorStatus = state.floorStatus;
   review.step(dt, headWorld(_head));
   const cam = review.active ? review.camera() : camera;

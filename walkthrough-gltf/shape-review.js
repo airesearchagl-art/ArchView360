@@ -46,7 +46,7 @@ export const shapeInfo = (gltf) => {
 };
 
 const CSS = `
-#sr { position: fixed; top: 52px; right: 8px; bottom: 8px; width: 272px; z-index: 2; overflow: auto; font-size: 13px;
+#sr { position: fixed; top: max(52px, calc(var(--gw-bar-bottom, 0px) + 8px)); right: 8px; bottom: 8px; width: 272px; z-index: 2; overflow: auto; font-size: 13px;
   background: rgba(17,20,26,.88); border: 1px solid rgba(255,255,255,.16); border-radius: 8px; padding: 10px 12px; line-height: 1.6; }
 #sr[hidden] { display: none; }
 #sr h2 { font-size: 12px; margin: 12px 0 4px; color: #a9b4c4; font-weight: 600; }
@@ -75,7 +75,25 @@ const CSS = `
 #sr .sr-warn { color: #ffd27a; margin: 4px 0; }
 body.sr-on #gw-help { display: none; }
 body.sr-on #gw-stats { max-width: calc(100% - 310px); }
-@media (max-width: 640px) { #sr { top: auto; left: 8px; width: auto; height: 38vh; } body.sr-on #gw-stats { display: none; } }
+#sr .sr-head { display: flex; gap: 6px; align-items: center; }
+#sr .sr-head .sr-title { flex: 1; font-weight: 600; }
+#sr .sr-help { font-size: 11px; color: #bbb; margin: 4px 0 8px; line-height: 1.5; }
+#sr.sr-folded { bottom: auto; height: auto; }
+#sr.sr-folded > :not(.sr-head):not(.sr-help) { display: none; }
+#sr.sr-folded .sr-help { margin-bottom: 0; }
+@media (max-width: 640px) { #sr { top: auto; left: 8px; width: auto; height: 38vh; } #sr.sr-folded { bottom: 8px; height: auto; } body.sr-on #gw-stats { display: none; } }
+body.sr-on #gw-pad { bottom: calc(10px + var(--sr-under, 0px)); }
+@media (min-width: 641px) { body.sr-on #gw-msg { left: calc((100% - 306px) / 2); max-width: calc(100% - 322px); } }
+@media (pointer: coarse) {
+  #sr button, #sr select, #sr input[type=text] { min-height: 40px; }
+  #sr .sr-cat button { min-height: 40px; padding: 1px 8px; }
+  #sr .sr-cat button.sr-fold { min-width: 36px; }
+  #sr .sr-axis button { min-height: 40px; padding: 1px 10px; }
+  #sr label { min-height: 40px; }
+  #sr input[type=checkbox] { width: 22px; height: 22px; margin: 0; flex: none; }
+  #sr input[type=range] { height: 40px; }
+  #sr .sr-head button { min-width: 44px; }
+}
 `;
 
 function el(tag, props = {}, ...kids) {
@@ -125,6 +143,7 @@ export function createShapeReview(host) {
   let parts = [];                    // [{ info, root }] one per shown level
   let selected = null;               // { part, index, group? } or { space }; group: the node of a surrounding group (plain glb)
   let panel = null;
+  let folded = null;                 // the panel folded to its first line: at first on a small screen, then as the user leaves it
   const materials = new Map();
   // Kept while switching floors.
   const view = { section: [null, null, null], flip: [false, false, false], edges: true, spaces: false, changes: false };
@@ -266,13 +285,15 @@ export function createShapeReview(host) {
   function attach(info, root, label) {
     if (!on) { scene.add(lights, extra, caps); on = true; }
     addPart(info, root, label);
+    let fitted = false;
     if (fresh) {
-      walking = false; fit([1, 0.75, 1]); fresh = false;
+      walking = false; fit([1, 0.75, 1]); fresh = false; fitted = true;
       if (bounds().isEmpty() && scenes().length) { const n = scenes().findIndex((s) => s.levels.includes(info.level)); if (n >= 0) { sceneNow = n; apply(n); } } // nothing was visible when it was exported
     }
-    if (refit) { if (posed) place(); else fit(); refit = false; }
+    if (refit) { if (posed) place(); else { fit(); fitted = true; } refit = false; }
     if (shutters.told()) host.regrid(); // what was said by hand holds for the floors that are shown again
     refresh();
+    if (fitted && !posed) fit(); // again, now that the panel is there and its size is known
   }
 
   function addPart(info, root, label = info.level) {
@@ -303,7 +324,7 @@ export function createShapeReview(host) {
     parts = []; selected = null; taps = []; materials.clear(); extent = null; doors.clear(); shutters.clear(); held.clear();
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
-    document.body.classList.remove('sr-on');
+    document.body.classList.remove('sr-on', 'sr-folded');
   }
 
   function clear(group) {
@@ -483,6 +504,28 @@ export function createShapeReview(host) {
 
   // ---- view from outside
   const camera = () => (walking || host.xrActive() ? host.walkCamera : cam);
+  // How much of the bottom of the window the panel takes when it lies there (a phone upright): the
+  // pad that walks (app.js) stands above it.
+  function under() {
+    const p = panel && !panel.hidden ? panel.getBoundingClientRect() : null; const H = window.innerHeight;
+    const low = p && p.height > 0 && p.top > H / 2 && p.width > window.innerWidth * 0.6;
+    document.body.style.setProperty('--sr-under', `${low ? Math.ceil(H - p.top + 4) : 0}px`);
+  }
+  // The part of the window that the model is fitted into: below the top bar and beside (or above) the
+  // panel. A scene keeps its own view, as SketchUp saved it: the whole window.
+  function room() {
+    const W = canvas.clientWidth || window.innerWidth; const H = canvas.clientHeight || window.innerHeight;
+    const r = { W, H, left: 0, top: 0, right: W, bottom: H };
+    if (posed || !on) return r;
+    const bar = document.querySelector('.gw-bar'); const b = bar && bar.getBoundingClientRect();
+    if (b && b.bottom > 0 && b.bottom < H / 2) r.top = b.bottom;
+    const p = panel && !panel.hidden ? panel.getBoundingClientRect() : null;
+    if (p && p.width > 0 && p.height > 0) {
+      if (p.left > W * 0.35 && p.top < H / 2 && p.height > H * 0.4) r.right = Math.max(W * 0.3, p.left); // beside, on the right
+      else if (p.top > H * 0.3 && p.width > W * 0.6) r.bottom = Math.max(r.top + H * 0.2, p.top); // under it
+    }
+    return r;
+  }
   function place() {
     const cp = Math.cos(orbit.pitch); const aspect = (canvas.clientWidth || window.innerWidth) / (canvas.clientHeight || window.innerHeight);
     const box = extent || (extent = bounds()); const mid = box.isEmpty() ? orbit.target : box.getCenter(new THREE.Vector3()); const size = box.isEmpty() ? 0 : box.getSize(new THREE.Vector3()).length();
@@ -496,6 +539,9 @@ export function createShapeReview(host) {
     cam.far = Math.max(orbit.dist * 20 + 200, cam.position.distanceTo(mid) + size);
     const fov = fovFor(orbit, aspect);
     if (orbit.flat) { cam.top = orbit.dist * Math.tan(THREE.MathUtils.degToRad(fov / 2)); cam.bottom = -cam.top; cam.right = cam.top * aspect; cam.left = -cam.right; } else { cam.fov = fov; cam.aspect = aspect; }
+    const r = room(); const ox = r.W / 2 - (r.left + r.right) / 2; const oy = r.H / 2 - (r.top + r.bottom) / 2;
+    if (Math.abs(ox) >= 1 || Math.abs(oy) >= 1) cam.setViewOffset(r.W, r.H, ox, oy, r.W, r.H); // the middle of that part, not of the window
+    else cam.clearViewOffset();
     cam.updateProjectionMatrix();
     cam.lookAt(orbit.target);
     if (orbit.roll) cam.rotateZ(orbit.roll);
@@ -513,7 +559,8 @@ export function createShapeReview(host) {
     b.getCenter(orbit.target);
     const r = b.getSize(new THREE.Vector3()).length() / 2;
     Object.assign(orbit, { roll: 0, fov: FOV, aspect: 0 }); posed = false; loose = false; extent = null; // parallel or not: as it is
-    orbit.dist = Math.max(1, r / Math.sin(THREE.MathUtils.degToRad(FOV / 2)));
+    const w = room(); const share = Math.min(1, (w.bottom - w.top) / w.H, (w.right - w.left) / w.H); // of the height of the window: the room it has across and up
+    orbit.dist = Math.max(1, r / Math.sin(Math.atan(Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * share)));
     if (dir) {
       orbit.yaw = Math.atan2(dir[0], dir[2]);
       orbit.pitch = Math.atan2(dir[1], Math.hypot(dir[0], dir[2]));
@@ -830,7 +877,13 @@ export function createShapeReview(host) {
   function refresh() {
     if (!on) return;
     rebuild();
-    if (!panel) { document.head.append(el('style', { textContent: CSS })); panel = el('div', { id: 'sr', role: 'region', 'aria-label': '形状確認' }); document.body.append(panel); }
+    if (!panel) {
+      document.head.append(el('style', { textContent: CSS })); panel = el('div', { id: 'sr', role: 'region', 'aria-label': '形状確認' }); document.body.append(panel);
+      if (window.ResizeObserver) new ResizeObserver(under).observe(panel);
+      window.addEventListener('resize', under);
+    }
+    if (folded === null) folded = !!window.matchMedia?.('(max-width: 640px), (max-height: 500px) and (pointer: coarse)').matches; // a phone, upright or on its side
+    panel.classList.toggle('sr-folded', folded); document.body.classList.toggle('sr-folded', folded);
     const keep = panel.scrollTop;
     const focus = document.activeElement && panel.contains(document.activeElement) ? document.activeElement.dataset.k : null;
     panel.hidden = false;
@@ -842,13 +895,21 @@ export function createShapeReview(host) {
     const range = [[b.min.x, b.max.x], [-b.max.z, -b.min.z], [b.min.y, b.max.y]].map((r) => r.map((v) => Math.round(v * 1000)));
     const changed = info.previous_version ? parts.flatMap((p) => [...p.info.members.filter((m) => changeOf(m)).map((m) => changeOf(m)[0]), ...p.info.removed.map(() => '削除')]) : [];
     const views = [['全体', [1, 0.75, 1]], ['上', [0, 1, 0]], ['南', [0, 0, 1]], ['北', [0, 0, -1]], ['東', [1, 0, 0]], ['西', [-1, 0, 0]]];
+    // How to move: with a mouse or with fingers (body.gw-touch shows the one, app.js), looking from outside or walking.
+    const help = walking
+      ? [['ドラッグ: 見回す ／ W A S D・矢印: 移動（Shift: 速く）／ 床を右クリック: そこへ移動 ／ クリック: 部材を選ぶ'], ['1本指: 見回す ／ ダブルタップ: そこへ移動 ／ 左下のボタン: 歩く ／ タップ: 部材を選ぶ']]
+      : [['ドラッグ: 回す ／ ホイール: 寄る ／ 右ドラッグかShift+ドラッグ: 平行移動 ／ クリック: 部材を選ぶ'], ['1本指: 回す ／ 2本指: 寄る・動かす ／ タップ: 部材を選ぶ']];
     panel.replaceChildren(
+      el('div', { className: 'sr-head' }, el('span', { className: 'sr-title' }, '形状確認'),
+        el('button', { type: 'button', 'data-k': 'walk', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く'),
+        el('button', { type: 'button', 'data-k': 'fold', 'aria-expanded': String(!folded), title: folded ? 'パネルを開きます' : 'パネルをたたみ、この行だけ残します',
+          on: { click: () => { folded = !folded; refresh(); place(); } } }, folded ? '開く' : 'たたむ')),
+      el('p', { className: 'sr-help', 'data-help': walking ? 'walk' : 'orbit' }, el('span', { className: 'gw-m' }, help[0][0]), el('span', { className: 'gw-t' }, help[1][0])),
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),
       ...(closed.length ? [el('p', { className: 'sr-warn', 'data-closed': closed.join(' ') }, `シーン「${scenes()[sceneNow].name}」に出る${closed.join('・')}は、まだ開いていません。ファイルを開いてから、シーンをもう一度押すと出ます。`)] : []),
       el('h2', {}, '選んだもの'), ...hiddenNote(), ...details(),
       el('h2', {}, '見る向き'),
-      el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t)),
-        el('button', { type: 'button', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く')),
+      el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t))),
       el('div', { className: 'sr-row', role: 'group', 'aria-label': '見え方', style: 'margin-top:6px' }, ...[['遠近法', false], ['平行投影', true]].map(([t, flat]) => // walking is always in perspective
         el('button', { type: 'button', 'data-k': `p${Number(flat)}`, 'aria-pressed': String(flat === (orbit.flat && !walking)), disabled: walking, title: walking ? '「中を歩く」の間は遠近法です' : '', on: { click: () => { project(flat); refresh(); } } }, t))),
       check('輪郭線', view.edges, (v) => { view.edges = v; }),
@@ -881,7 +942,7 @@ export function createShapeReview(host) {
       ...(host.selfCheck ? [el('button', { type: 'button', on: { click: host.selfCheck } }, '自己点検（結果を保存）')] : []),
     );
     paintCut();
-    panel.scrollTop = keep;
+    panel.scrollTop = keep; under();
     if (focus) [...panel.querySelectorAll('[data-k]')].find((e) => e.dataset.k === focus)?.focus(); // a key may hold any name
   }
 

@@ -44,13 +44,44 @@
     #gw-sets button.gw-sets-close { background: transparent; text-align: center; }
     #gw-sets button { font: inherit; text-align: left; padding: 10px 12px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: #2563eb; color: #fff; cursor: pointer; }
     #gw-drop.gw-over { background: rgba(37,99,235,.25); color: #fff; }
-    #gw-stats { position: fixed; left: 8px; bottom: 8px; z-index: 2; font-size: 12px; white-space: pre-line;
+    #gw-stats { position: fixed; left: 8px; bottom: 8px; z-index: 2; font-size: 12px; white-space: pre-line; pointer-events: none;
       background: rgba(0,0,0,.55); padding: 6px 8px; border-radius: 6px; max-width: calc(100% - 16px); }
-    #gw-msg { position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 3; font-size: 13px;
-      background: rgba(0,0,0,.75); padding: 8px 12px; border-radius: 6px; display: none; max-width: 90%; }
+    #gw-msg { position: fixed; left: 50%; top: max(56px, calc(var(--gw-bar-bottom, 0px) + 8px)); transform: translateX(-50%); z-index: 3; font-size: 13px;
+      background: rgba(0,0,0,.75); padding: 8px 12px; border-radius: 6px; display: none; max-width: 90%; box-sizing: border-box; pointer-events: none; }
     #gw-msg.gw-error { background: rgba(160,30,30,.9); }
     #gw-help { position: fixed; right: 8px; bottom: 8px; z-index: 2; pointer-events: none; font-size: 11px; color: #bbb; text-align: right;
       background: rgba(0,0,0,.45); padding: 6px 8px; border-radius: 6px; white-space: pre-line; }
+    /* Touch (a coarse pointer, or a finger was seen: body.gw-touch). The help says what fingers do;
+       while walking (body.gw-walk) a pad of four buttons at the bottom left moves like W A S D. */
+    .gw-t { display: none; }
+    body.gw-touch .gw-t { display: inline; }
+    body.gw-touch .gw-m { display: none; }
+    #gw-pad { position: fixed; left: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 2; display: none;
+      grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(3, 46px); gap: 4px; touch-action: none;
+      user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    body.gw-touch.gw-walk #gw-pad { display: grid; }
+    #gw-pad button { font: inherit; font-size: 18px; padding: 0; border-radius: 10px; border: 1px solid rgba(255,255,255,.35);
+      background: rgba(20,20,20,.6); color: #fff; touch-action: none; -webkit-tap-highlight-color: transparent; }
+    #gw-pad button.gw-held { background: #2563eb; border-color: #2563eb; }
+    #gw-pad [data-move=KeyW] { grid-area: 1 / 2; } #gw-pad [data-move=KeyA] { grid-area: 2 / 1; }
+    #gw-pad [data-move=KeyD] { grid-area: 2 / 3; } #gw-pad [data-move=KeyS] { grid-area: 3 / 2; }
+    body.gw-touch.gw-walk #gw-help { max-width: calc(100% - 186px); box-sizing: border-box; }
+    body.gw-touch.gw-walk #gw-stats { bottom: calc(168px + env(safe-area-inset-bottom, 0px)); }
+    @media (max-width: 640px), (max-height: 500px) { body.gw-touch #gw-stats { display: none; } }
+    /* Easier to hit with a finger */
+    @media (pointer: coarse) {
+      .gw-bar button, .gw-bar label.gw-file, .gw-bar a.gw-home, .gw-bar select { min-height: 40px; box-sizing: border-box; }
+      .gw-bar label.gw-file, .gw-bar a.gw-home { display: inline-flex; align-items: center; }
+      .gw-bar a.gw-home[hidden], .gw-bar label.gw-file[hidden] { display: none; }
+      #gw-sets button { min-height: 44px; }
+    }
+    /* Scenes that do not fit: arrows at the ends of the row */
+    .gw-scenes .gw-scroll { position: sticky; z-index: 1; flex: none; align-self: stretch; display: flex; align-items: center; justify-content: center;
+      min-width: 30px; padding: 0 4px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: #1b2230; color: #fff; cursor: pointer;
+      font-size: 16px; user-select: none; -webkit-user-select: none; }
+    .gw-scenes .gw-scroll.gw-prev { left: 0; } .gw-scenes .gw-scroll.gw-next { right: 0; margin-left: auto; }
+    .gw-scenes .gw-scroll[hidden] { display: none; }
+    .gw-scenes[data-over=true] { scroll-padding-inline: 36px; }
   </style>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.min.js" } }
@@ -81,9 +112,9 @@
     ファイルはこの端末の中だけで読み込み、どこにも送りません。</div>
   <div id="gw-msg" role="status"></div>
   <div id="gw-stats"></div>
-  <div id="gw-help">ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ 床を右クリック（タッチはダブルタップ）: そこへ移動 ／ 上の 1F・2F…: 階の切り替え
+  <div id="gw-help"><span class="gw-m">ドラッグ: 見回す ／ W A S D・矢印: 移動 ／ Shift: 速く ／ 床を右クリック（タッチはダブルタップ）: そこへ移動 ／ 上の 1F・2F…: 階の切り替え
 VR: 左スティック 移動 ／ 右スティック左右 回転 ／ 右トリガー: 指した床へ移動 ／ B・Y: 開始位置へ
-VR の階の切り替え: 左手の上のパネルを右コントローラーで指して右トリガー</div>
+VR の階の切り替え: 左手の上のパネルを右コントローラーで指して右トリガー</span><span class="gw-t">1本指: 見回す ／ ダブルタップ: そこへ移動 ／ 左下のボタン: 歩く</span></div>
   <script type="module" src="walkthrough-gltf/app.js"></script>
 </body>
 </html>
