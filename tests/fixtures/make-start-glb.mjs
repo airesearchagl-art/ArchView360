@@ -9,6 +9,7 @@
 //   nofloor    upright panels only: nothing to stand on
 //   probe      a room of 40 m x 40 m crossed by 4 steep triangles (two diagonal faces) at eye level that
 //              reach 1 km out on every side, far past the floors: the start search must cut them to its grid
+//   stray      the same room with one steep triangle at eye level whose third point is a stray one, 1e16 m away
 import { box, pack } from './make-standard-glb.mjs';
 
 const H = 2700; const T = 150; // room height, wall thickness
@@ -51,6 +52,7 @@ export const MODELS = {
     const face = (u, w) => { const [b0, b1] = [-500 * W / 2, 3000 * W / 2]; const q = [at(u, w, -R, b0), at(u, w, R, b0), at(u, w, R, b1), at(u, w, -R, b1)]; return [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]; };
     return { level: '1F', parts: room(0, 0, 40000, 40000).concat([['X1', '壁', { tris: face([1, 1, 0], [-1, 1, 2]) }], ['X2', '壁', { tris: face([1, -1, 0], [1, 1, 2]) }]]) };
   },
+  stray: () => ({ level: '1F', parts: room(0, 0, 40000, 40000).concat([['X1', '壁', { tris: [[[20000, 20000, 500], [21000, 20500, 1500], [1e19, 1e19, 1000]]] }]]) }),
 };
 
 const COLORS = { 床: [0.55, 0.55, 0.58], 天井: [0.9, 0.9, 0.9], 壁: [0.82, 0.8, 0.76], 家具: [0.55, 0.38, 0.22] };

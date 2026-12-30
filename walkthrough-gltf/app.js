@@ -410,7 +410,7 @@ function autoStart(root, height, solids = false) {
 // slanted face) is cut to it, so its work is never more than the grid. The clock is looked at every
 // few thousand steps of work, not only after a whole mesh, and the search gives up early when it is
 // plainly going to take longer than its time (a slow device, or very many triangles).
-const OPEN = { lo: 0.25, hi: 1.9, keep: 1.0, minClear: 0.6, good: 2.0, minAhead: 1.5, seen: 2.5, far: 30, dirs: 32, maxTriangles: 3e6, maxCells: 4e5, ms: 1500, every: 4096 };
+const OPEN = { lo: 0.25, hi: 1.9, keep: 1.0, minClear: 0.6, good: 2.0, minAhead: 1.5, seen: 2.5, far: 30, dirs: 32, maxTriangles: 3e6, maxCells: 4e5, ms: 1500, every: 4096, reach: 1e7 }; // reach: metres; a point further out than this is no part of a building
 function openStart(level, cx, cz) {
   const t0 = performance.now();
   const ms = Number.isFinite(debug.openMs) ? debug.openMs : OPEN.ms;
@@ -444,19 +444,27 @@ function openSearch(level, t0, ms) {
     return spent > ms || (spent > ms / 6 && done > 0 && spent * (total / done) > 2 * ms);
   };
   const meshes = floorMeshes.filter((o) => o.visible && review.drawn(o));
+  const box = new THREE.Box3(); const v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  const atEye = (m) => { // the mesh reaches eye level (and so is looked at, triangle by triangle)
+    const g = m.geometry; if (!g.attributes.position) return false;
+    if (!g.boundingBox) g.computeBoundingBox();
+    box.copy(g.boundingBox).applyMatrix4(m.matrixWorld);
+    return !(box.max.y < lo || box.min.y > hi);
+  };
+  const looked = meshes.filter(atEye); // only these count toward the time it will take
   let total = 0;
   for (const m of meshes) { const g = m.geometry; total += (g.index ? g.index.count : g.attributes.position?.count || 0) / 3; }
   if (total > OPEN.maxTriangles) return 'triangles';
-  const box = new THREE.Box3(); const v = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
-  for (const m of meshes) {
-    const g = m.geometry; const pos = g.attributes.position; if (!pos) continue;
-    if (!g.boundingBox) g.computeBoundingBox();
-    box.copy(g.boundingBox).applyMatrix4(m.matrixWorld);
+  total = 0;
+  for (const m of looked) { const g = m.geometry; total += Math.floor((g.index ? g.index.count : g.attributes.position.count) / 3); }
+  const stray = (p) => !(Math.abs(p.x) < OPEN.reach && Math.abs(p.y) < OPEN.reach && Math.abs(p.z) < OPEN.reach); // NaN and Infinity too
+  for (const m of looked) {
+    const g = m.geometry; const pos = g.attributes.position;
     const idx = g.index; const n = Math.floor((idx ? idx.count : pos.count) / 3);
-    if (box.max.y < lo || box.min.y > hi) { done += n; continue; } // nothing of it at eye level
     for (let t = 0; t < n; t++, done++) {
       if (++work >= due && late()) return 'time';
       for (let k = 0; k < 3; k++) v[k].fromBufferAttribute(pos, idx ? idx.getX(3 * t + k) : 3 * t + k).applyMatrix4(m.matrixWorld);
+      if (stray(v[0]) || stray(v[1]) || stray(v[2])) continue; // a stray point: left out, so every count below stays small and finite
       const ylo = Math.min(v[0].y, v[1].y, v[2].y); const yhi = Math.max(v[0].y, v[1].y, v[2].y);
       if (yhi < lo || ylo > hi) continue;
       // the part of the triangle between lo and hi, seen from above: its outline, and inside it

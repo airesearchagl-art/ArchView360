@@ -447,6 +447,17 @@ test.describe('1: where walking starts', () => {
     expect(errors).toEqual([]);
   });
 
+  // One stray point very far out (here 1e16 m) made the counts too large to step through, and the tab hung.
+  test('a stray point far away: the file opens and the search ends', async ({ page }) => {
+    test.setTimeout(60000);
+    const errors = await open(page, [startFile('stray')]);
+    const s = await startOf(page); const search = await page.evaluate(() => window.__gw.openStart);
+    expect(s.auto).toBe('floor');
+    expect(search.end).not.toBe('time');
+    expect(search.ms).toBeLessThan(2000);
+    expect(errors).toEqual([]);
+  });
+
   test('when the search runs out of time, the start is the one it always was', async ({ page }) => {
     await page.goto('/walkthrough-gltf.html'); await page.waitForFunction(() => window.__gw && window.__gw.ready);
     await page.evaluate(() => { window.__gw.openMs = 0; });
