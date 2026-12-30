@@ -73,12 +73,16 @@ test('file picker loads a local glb and W walks forward', async ({ page }) => {
   const s = await waitLoaded(page);
   expect(s.fileName).toBe('tiny-room.glb');
   const before = s.pose;
+  // Forward is where the eye looks. (The automatic start of this room looks along its open floor,
+  // no longer north into the glass pane, so the test goes by the yaw and not by z alone.)
+  const fwd = [-Math.sin(before.yaw), -Math.cos(before.yaw)];
+  const along = (p) => (p.x - before.x) * fwd[0] + (p.z - before.z) * fwd[1];
   await page.locator('#gw-canvas').click({ position: { x: 5, y: 300 } });
   await page.keyboard.down('KeyW');
-  await page.waitForFunction((z0) => window.__gw.pose().z < z0 - 0.2, before.z, { timeout: 5000 });
+  await page.waitForFunction(([x0, z0, f]) => { const p = window.__gw.pose(); return (p.x - x0) * f[0] + (p.z - z0) * f[1] > 0.2; }, [before.x, before.z, fwd], { timeout: 5000 });
   await page.keyboard.up('KeyW');
   const after = await page.evaluate(() => window.__gw.pose());
-  expect(after.z).toBeLessThan(before.z);
+  expect(along(after)).toBeGreaterThan(0.2);
 });
 
 test('one click of the right button, or two of the left, goes to that floor', async ({ page }) => {

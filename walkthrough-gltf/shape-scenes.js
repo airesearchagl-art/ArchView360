@@ -52,11 +52,35 @@ export function drawScenes(bar, scenes, now, go) {
   };
   const at = bar.scrollLeft; const focus = [...bar.children].indexOf(document.activeElement);
   const label = document.createElement('span'); label.textContent = 'シーン'; label.style.flex = 'none';
-  bar.replaceChildren(...(scenes.length ? [label, button('元の表示', -1), ...scenes.map((s, n) => button(s.name, n))] : []));
+  // When the row is wider than its place: ‹ and › at its ends (only a pointer needs them: Tab reaches every button).
+  const arrow = (text, side, dir) => {
+    const a = document.createElement('span'); a.className = `gw-scroll ${side}`; a.textContent = text; a.hidden = true; a.setAttribute('aria-hidden', 'true');
+    a.title = dir < 0 ? '前のシーンを見る' : '続きのシーンを見る';
+    a.addEventListener('click', () => bar.scrollBy({ left: dir * Math.max(80, bar.clientWidth * 0.7), behavior: 'smooth' }));
+    return a;
+  };
+  bar.replaceChildren(...(scenes.length ? [arrow('‹', 'gw-prev', -1), label, button('元の表示', -1), ...scenes.map((s, n) => button(s.name, n)), arrow('›', 'gw-next', 1)] : []));
   bar.scrollLeft = at;
   if (focus >= 0) bar.children[focus]?.focus();
   if (!bar.dataset.wheel) { // a mouse wheel moves the row sideways
     bar.dataset.wheel = '1';
     bar.addEventListener('wheel', (e) => { if (bar.scrollWidth > bar.clientWidth && !e.deltaX) { e.preventDefault(); bar.scrollLeft += e.deltaY; } }, { passive: false });
+    bar.addEventListener('scroll', () => ends(bar, false), { passive: true });
+    if (window.ResizeObserver) new ResizeObserver(() => ends(bar, true)).observe(bar);
   }
+  ends(bar, true);
+}
+// The arrows of the scene row: shown when it does not fit, each while there is more on its side.
+function ends(bar, measure) {
+  const prev = bar.querySelector('.gw-prev'); const next = bar.querySelector('.gw-next');
+  if (!prev || !next) return;
+  if (measure) {
+    prev.hidden = true; next.hidden = true;
+    bar.dataset.over = String(!bar.hidden && bar.scrollWidth > bar.clientWidth + 1);
+  }
+  const over = bar.dataset.over === 'true';
+  prev.hidden = !over; next.hidden = !over;
+  if (!over) return;
+  prev.style.visibility = bar.scrollLeft > 1 ? '' : 'hidden';
+  next.style.visibility = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1 ? '' : 'hidden';
 }

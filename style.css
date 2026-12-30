@@ -194,6 +194,13 @@ body {
   min-height: 0;
 }
 
+/* The start screen (open files) is taller than the window on a laptop: the page grows and the
+   footer comes after the cards, instead of the main area being squeezed to the window's height
+   with the footer drawn across the cards. The viewer itself still fits the window. */
+.main:has(> .upload-section:not([style*="none"])) {
+  flex: 1 0 auto;
+}
+
 /* ===== Upload Section ===== */
 .upload-section {
   padding: 32px 24px;
