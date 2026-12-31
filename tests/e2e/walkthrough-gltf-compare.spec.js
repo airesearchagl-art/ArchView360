@@ -4,8 +4,9 @@ const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
 
-// Every click waits for the page to draw, and a test machine without a graphics card draws slowly:
-// many clicks in a row need more than the usual 30 s there. Each wait keeps its own limit.
+// Everything here is drawn by the processor and every click waits for a few pictures: a quarter of
+// the points, as in the quality tests, and time enough where a machine is slow all the same.
+test.use({ deviceScaleFactor: 0.5 });
 test.describe.configure({ timeout: 90000 });
 
 let lib;
@@ -295,7 +296,7 @@ test('VR after a walk from a scene: the eye goes back to 1.5 m', async ({ page }
 
 test('the background: asked for by the file, chosen by hand, and no part of the model', async ({ page }) => {
   const errors = await open(page);
-  const look = () => gw(page, () => window.__gw.look()); const pixel = async (x, y) => { const { PNG } = require('playwright-core/lib/utilsBundle'); const p = PNG.sync.read(await page.screenshot()); const i = (y * p.width + x) * 4; return [...p.data.subarray(i, i + 3)]; };
+  const look = () => gw(page, () => window.__gw.look()); const pixel = async (x, y) => { const { PNG } = require('playwright-core/lib/utilsBundle'); const p = PNG.sync.read(await page.screenshot()); const k = p.width / page.viewportSize().width; const i = (Math.round(y * k) * p.width + Math.round(x * k)) * 4; return [...p.data.subarray(i, i + 3)]; };
   expect(await look()).toMatchObject({ key: 'day', kind: 'sky' });
   const what = () => gw(page, () => { const r = window.__gw.review; r.section(0, 5000); const caps = r.caps(); r.section(0, null); const hit = r.ray([5000, 4000, 9000], [5000, 4000, 0]); return JSON.stringify({ caps, hit, s: r.state(), t: [window.__gw.triangles, window.__gw.floorIndex.triangles] }); });
   const first = await what(); const seen = {};
