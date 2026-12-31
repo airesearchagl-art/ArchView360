@@ -83,6 +83,8 @@
     .gw-scenes .gw-scroll.gw-prev { left: 0; } .gw-scenes .gw-scroll.gw-next { right: 0; margin-left: auto; }
     .gw-scenes .gw-scroll[hidden] { display: none; }
     .gw-scenes[data-over=true] { scroll-padding-inline: 36px; }
+    /* a bright background (day sky, grey, white): words that stand on it get a dark ground */
+    body.gw-bright .gw-title, body.gw-bright .gw-scenes > span:not(.gw-scroll) { background: rgba(20,20,20,.75); color: #fff; border-radius: 6px; padding: 6px 8px; }
   </style>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.min.js" } }

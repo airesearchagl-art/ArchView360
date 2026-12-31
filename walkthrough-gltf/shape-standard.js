@@ -19,6 +19,7 @@
 // (X = x, Y = -z, Z = y), which are SketchUp's own axes.
 
 import * as THREE from 'three';
+import { readCompare } from './shape-compare.js';
 
 const LIMIT = { triangles: 6e6, edges: 1.5e6, categories: 60 };
 const SPEC_GLOSS = 'KHR_materials_pbrSpecularGlossiness'; // SketchUp 2026 writes it; three.js no longer reads it
@@ -62,13 +63,29 @@ export function placedTriangles(json) {
     const n = json.accessors[p.indices ?? p.attributes.POSITION].count; const mode = p.mode ?? 4;
     return s + (mode === 4 ? Math.floor(n / 3) : mode > 4 ? Math.max(0, n - 2) : 0);
   }, 0));
-  let sum = 0; const seen = new Set(); const todo = [...(sceneOf(json).nodes || [])];
+  let sum = 0; const seen = new Set(); const put = optionWeights(json); const todo = [...(sceneOf(json).nodes || [])];
   while (todo.length) {
     const i = todo.pop(); if (seen.has(i)) continue; seen.add(i);
-    const node = json.nodes[i]; if (node.mesh !== undefined) sum += own[node.mesh];
+    const node = json.nodes[i]; if (node.mesh !== undefined && !put.add(node, own[node.mesh])) sum += own[node.mesh];
     for (const c of node.children || []) todo.push(c);
   }
-  return sum;
+  return sum + put.most();
+}
+// Of the design options (shape-compare.js) only one per item is drawn at a time: each item counts
+// with its heaviest option. A node of several items counts with the first it names, so the sum is
+// never less than what any choice draws.
+function optionWeights(json) {
+  const said = readCompare(sceneOf(json).extras); const items = said && said.items; const by = new Map();
+  return {
+    add(node, n) {
+      const rule = items && Object.entries(node.extras?.compare?.in || {}).find(([id, v]) => items.has(id) && Array.isArray(v) && v.some((o) => items.get(id).options.has(o)));
+      if (!rule) return false;
+      if (!by.has(rule[0])) by.set(rule[0], new Map());
+      for (const o of new Set(rule[1])) by.get(rule[0]).set(o, (by.get(rule[0]).get(o) || 0) + n);
+      return true;
+    },
+    most: () => [...by.values()].reduce((s, m) => s + Math.max(...m.values()), 0),
+  };
 }
 const sceneOf = (json) => (json.scenes || [])[json.scene || 0] || {};
 export const isMarked = (json) => !!(json && sceneOf(json).extras && sceneOf(json).extras.shc);
