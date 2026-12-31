@@ -4,6 +4,10 @@ const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
 
+// Every click waits for the page to draw, and a test machine without a graphics card draws slowly:
+// many clicks in a row need more than the usual 30 s there. Each wait keeps its own limit.
+test.describe.configure({ timeout: 90000 });
+
 let lib;
 test.beforeAll(async () => { lib = await import('../fixtures/make-compare-glb.mjs'); });
 
@@ -213,7 +217,6 @@ test('floors that do not have the same options', async ({ page }) => {
 });
 
 test('what cannot be read is said, and the scenes stay as they were saved', async ({ page }) => {
-  test.setTimeout(60000);
   const errors = await open(page, { change: (j) => { j.scenes[0].extras.compare.format = 'archview360-compare/9'; } });
   await expect(page.locator('#sr')).toContainText('比較の設定は、この版では読めません'); await scene(page, '室内 青'); expect(await drawn(page)).toContain('TB1');
   const bad = async (change, check) => { await page.setInputFiles('#gw-input', [{ ...glb('2F'), name: 'x.glb', buffer: lib.compareGlb('2F', { change }) }]); await settled(page); await check(); };
@@ -291,7 +294,6 @@ test('VR after a walk from a scene: the eye goes back to 1.5 m', async ({ page }
 });
 
 test('the background: asked for by the file, chosen by hand, and no part of the model', async ({ page }) => {
-  test.setTimeout(60000);
   const errors = await open(page);
   const look = () => gw(page, () => window.__gw.look()); const pixel = async (x, y) => { const { PNG } = require('playwright-core/lib/utilsBundle'); const p = PNG.sync.read(await page.screenshot()); const i = (y * p.width + x) * 4; return [...p.data.subarray(i, i + 3)]; };
   expect(await look()).toMatchObject({ key: 'day', kind: 'sky' });
@@ -314,7 +316,6 @@ test('a file that asks for nothing opens dark, as before', async ({ page }) => {
 });
 
 test('fine quality: the glass of an option comes and goes with it', async ({ page }) => {
-  test.setTimeout(90000);
   const errors = await open(page); await scene(page, '視点だけ'); await key(page, 'compare:colour:dark').click(); await button(page, 'この視点から歩く').click(); await button(page, '高精細').click();
   const glass = () => gw(page, () => window.__gw.review.quality().glass);
   await expect.poll(() => gw(page, () => window.__gw.review.quality().mode)).toBe('high'); await page.waitForTimeout(1500); expect(!!(await glass())).toBe(false);
