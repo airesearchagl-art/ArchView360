@@ -21,7 +21,7 @@ export const VIEWS = [ // name, camera (Z over the floor), what is chosen; the f
   { name: '視点だけ', only: true, camera: { ...IN, eye: [8500, 1200, 1700], target: [1500, 6000, 1200] } },
 ];
 const NAMES = {
-  colour: ['家具の色', { oak: '木目', blue: '青', dark: '濃色', plain: '仮グレー' }], duct: ['ダクトの経路', { now: '現況', r1: '経路1', r2: '経路2' }],
+  colour: ['家具の色', { oak: '木目', blue: '青', dark: '濃色', plain: '無彩色' }], duct: ['ダクトの経路', { now: '現況', r1: '経路1', r2: '経路2' }],
   opening: ['屋根の開口', { open: '開口あり', closed: '開口なし' }], above: ['天井と頭上', { show: '出す', hide: '隠す' }],
 };
 export const ITEMS = Object.fromEntries(Object.entries(NAMES).map(([id, [, o]]) => [id, Object.keys(o)]));

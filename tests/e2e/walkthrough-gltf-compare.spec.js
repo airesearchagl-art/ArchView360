@@ -39,8 +39,8 @@ test('each item is chosen alone: every combination shows what belongs to it, onc
     const press = (k) => document.querySelector(`#sr [data-k="${k}"]`); const out = [];
     const COLOUR = {}; let refused = 0;
     for (const c of all) {
-      press('compare-opening-open').click(); // from here every duct can be chosen
-      for (const id of ['colour', 'duct', 'above', 'opening']) { const b = press(`compare-${id}-${c[id]}`); if (b.disabled) refused++; else b.click(); }
+      press('compare:opening:open').click(); // from here every duct can be chosen
+      for (const id of ['colour', 'duct', 'above', 'opening']) { const b = press(`compare:${id}:${c[id]}`); if (b.getAttribute('aria-disabled') === 'true') refused++; else b.click(); }
       const got = Object.fromEntries(window.__gw.review.compare().items.map((i) => [i.id, i.now]));
       const nodes = window.__gw.review.nodes(); const ids = nodes.flatMap((n) => n.ids.map((x) => x.replace(/-\dF$/, ''))); const has = new Set(ids);
       const up = got.above === 'show';
@@ -77,7 +77,7 @@ test('while walking: the eye, the tags, the doors, the shutter, the quality and 
   await page.locator('#sr .sr-cat', { hasText: '間仕切り' }).getByRole('checkbox').uncheck();
   await expect.poll(async () => (await rest(page)).doors.doors[0].amount).toBe(1);
   const before = await rest(page); expect(before).toMatchObject({ walking: true, floor: '2F', hidden: ['間仕切り'], quality: ['standard', 'standard'] });
-  for (const k of ['compare-colour-blue', 'compare-duct-r1', 'compare-opening-closed', 'compare-above-hide', 'compare-above-show', 'compare-colour-plain']) { await key(page, k).click(); await page.waitForTimeout(60); expect(await rest(page)).toEqual(before); }
+  for (const k of ['compare:colour:blue', 'compare:duct:r1', 'compare:opening:closed', 'compare:above:hide', 'compare:above:show', 'compare:colour:plain']) { await key(page, k).click(); await page.waitForTimeout(60); expect(await rest(page)).toEqual(before); }
   expect(await now(page)).toEqual({ colour: 'plain', duct: 'r1', opening: 'closed', above: 'show' });
   expect(await drawn(page)).toContain('SK'); // the curtain is still down
   await key(page, 'compare-back').click();
@@ -85,46 +85,48 @@ test('while walking: the eye, the tags, the doors, the shutter, the quality and 
   // a section goes through what is chosen
   const cut = (axis, at) => gw(page, ([a, v]) => { window.__gw.review.section(a, v); return window.__gw.review.caps()[a].faces.map((f) => f.id.replace(/-\dF$/, '')).filter((x) => x.startsWith('DU')); }, [axis, at]);
   expect(await cut(0, 1100)).toEqual(['DU-now']);
-  await key(page, 'compare-duct-r2').click(); const sliced = await rest(page);
+  await key(page, 'compare:duct:r2').click(); const sliced = await rest(page);
   expect(await cut(0, 1100)).toEqual(['DU-r2']); expect(sliced.section).toEqual([1100, null, null]); expect(sliced.pose).toEqual(before.pose);
   expect(errors).toEqual([]);
 });
 
 test('a scene takes the choice back, one that only moves the eye does not', async ({ page }) => {
   const errors = await open(page);
-  await key(page, 'compare-colour-dark').click(); await key(page, 'compare-duct-r1').click();
+  await key(page, 'compare:colour:dark').click(); await key(page, 'compare:duct:r1').click();
   await scene(page, '視点だけ');
   expect(await now(page)).toMatchObject({ colour: 'dark', duct: 'r1' });
   await scene(page, '室内 青');
   expect(await now(page)).toEqual({ colour: 'blue', duct: 'now', opening: 'open', above: 'show' });
   // the plan leaves out what hangs overhead, whatever duct is chosen, until it is asked for
-  await scene(page, '平面'); await key(page, 'compare-duct-r1').click();
-  expect(await drawn(page)).not.toContain('DU'); await key(page, 'compare-above-show').click(); expect(await drawn(page)).toContain('DU-r1');
+  await scene(page, '平面'); await key(page, 'compare:duct:r1').click();
+  expect(await drawn(page)).not.toContain('DU'); await key(page, 'compare:above:show').click(); expect(await drawn(page)).toContain('DU-r1');
   expect(errors).toEqual([]);
 });
 
 test('a combination that was not made cannot be pressed', async ({ page }) => {
   await open(page);
-  await key(page, 'compare-opening-closed').click();
-  await expect(key(page, 'compare-duct-r2')).toBeDisabled(); await expect(key(page, 'compare-duct-r1')).toBeEnabled();
-  await key(page, 'compare-opening-open').click(); await key(page, 'compare-duct-r2').click();
-  await expect(key(page, 'compare-opening-closed')).toBeDisabled();
-  expect(await now(page)).toMatchObject({ duct: 'r2', opening: 'open' });
+  await key(page, 'compare:opening:closed').click();
+  await expect(key(page, 'compare:duct:r2')).toBeDisabled(); await expect(key(page, 'compare:duct:r1')).toBeEnabled();
+  await key(page, 'compare:opening:open').click(); await key(page, 'compare:duct:r2').click();
+  await expect(key(page, 'compare:opening:closed')).toBeDisabled();
+  await key(page, 'compare:opening:closed').click({ force: true }); // a tap says why, and changes nothing
+  await expect(page.locator('body')).toContainText('組み合わせが用意されていません。'); expect(await now(page)).toMatchObject({ opening: 'open', duct: 'r2' });
+  await key(page, 'compare-back').focus(); await page.keyboard.press('Enter'); await expect(key(page, 'compare-back')).toBeDisabled(); await expect(key(page, 'compare-back')).toBeFocused();
 });
 
 test('several floors: one choice for both, an item only where the floor has it', async ({ page }) => {
   const errors = await open(page, { levels: ['1F', '2F'] });
   expect(Object.keys(await now(page))).toEqual(['colour', 'duct', 'above']);
-  await key(page, 'compare-colour-blue').click();
+  await key(page, 'compare:colour:blue').click();
   await page.locator('#gw-floors').getByRole('button', { name: '2F' }).click(); await settled(page);
   expect(await now(page)).toEqual({ colour: 'blue', duct: 'now', opening: 'open', above: 'hide' });
-  await key(page, 'compare-opening-closed').click(); await key(page, 'compare-above-show').click();
+  await key(page, 'compare:opening:closed').click(); await key(page, 'compare:above:show').click();
   await page.locator('#gw-floors').getByRole('button', { name: '1F' }).click(); await settled(page);
   await page.locator('#gw-floors').getByRole('button', { name: '2F' }).click(); await settled(page);
   expect(await now(page)).toEqual({ colour: 'blue', duct: 'now', opening: 'closed', above: 'show' });
   await button(page, '全階を表示').click(); await settled(page);
   expect(await gw(page, () => window.__gw.review.state().levels.sort())).toEqual(['1F', '2F']);
-  await key(page, 'compare-duct-r1').click();
+  await key(page, 'compare:duct:r1').click();
   const ids = await gw(page, () => window.__gw.review.nodes().flatMap((n) => n.ids)); expect(new Set(ids).size).toBe(ids.length);
   expect(ids.filter((x) => x.startsWith('DU')).sort()).toEqual(['DU-r1-1F', 'DU-r1-2F']);
   // other files: nothing is kept
@@ -139,7 +141,7 @@ test('one shape for all colours: the file and the graphics card keep it once', a
   expect(uses).toHaveLength(24); expect(new Set(uses.map((p) => p.indices)).size).toBe(6);
   await open(page, { levels: ['1F'], tables: 30 });
   const count = () => gw(page, () => window.__gw.memory().geometries); await page.waitForTimeout(200); const before = await count();
-  for (const c of ['blue', 'dark', 'plain']) { await key(page, `compare-colour-${c}`).click(); await page.waitForTimeout(150); }
+  for (const c of ['blue', 'dark', 'plain']) { await key(page, `compare:colour:${c}`).click(); await page.waitForTimeout(150); }
   expect(await count()).toBeLessThanOrEqual(before + 1); // the panel's own marks aside
 });
 
@@ -148,7 +150,7 @@ test('how heavy a floor is: one option per item counts, and never less than what
   const told = await gw(page, () => [...document.querySelectorAll('#sr label')].filter((l) => /^[12]F/.test(l.textContent)).map((l) => Number(/三角形 ([\d,]+)/.exec(l.textContent)[1].replace(/,/g, ''))));
   const drawn1F = await gw(page, (all) => { // the triangles that are really there, for every choice on this floor
     const press = (k) => document.querySelector(`#sr [data-k="${k}"]`).click(); const out = [];
-    for (const c of all.colour) for (const d of all.duct) for (const a of all.above) { press(`compare-colour-${c}`); press(`compare-duct-${d}`); press(`compare-above-${a}`); out.push(window.__gw.review.nodes().reduce((s, n) => s + n.triangles, 0)); }
+    for (const c of all.colour) for (const d of all.duct) for (const a of all.above) { press(`compare:colour:${c}`); press(`compare:duct:${d}`); press(`compare:above:${a}`); out.push(window.__gw.review.nodes().reduce((s, n) => s + n.triangles, 0)); }
     return out;
   }, lib.ITEMS);
   expect(drawn1F).toHaveLength(24); const most = Math.max(...drawn1F);
@@ -163,14 +165,14 @@ test('counts, finding, picking and where one can stand follow the choice', async
   const errors = await open(page, { levels: ['1F', '2F'], change: slab }); await scene(page, '室内');
   const count = () => gw(page, () => Number(/部位（(\d+)部材）/.exec(document.querySelector('#sr').textContent)[1])); const before = await count();
   expect(await gw(page, () => window.__gw.review.find('DU-now'))).toBe(true); expect(await gw(page, () => window.__gw.review.find('DU-r1'))).toBe(false);
-  await key(page, 'compare-duct-r1').click(); // its slab is gone too
+  await key(page, 'compare:duct:r1').click(); // its slab is gone too
   expect(await count()).toBe(before - 1); await expect(page.locator('#sr [data-away]')).toHaveCount(1); // the duct that was picked is not there any more
   expect(await gw(page, () => window.__gw.review.find('DU-now'))).toBe(false); expect(await gw(page, () => window.__gw.review.find('DU-r1'))).toBe(true);
   await expect(button(page, 'この視点から歩く')).toHaveCount(0); // nothing to stand on
   // the other floor and back: the choice holds, for the ground and for the start as well
   await page.locator('#gw-floors').getByRole('button', { name: '2F' }).click(); await settled(page); await page.locator('#gw-floors').getByRole('button', { name: '1F' }).click(); await settled(page);
   const y = await gw(page, () => window.__gw.start.y); expect(y).not.toBeCloseTo(0, 2); // not on the slab that is not there
-  await key(page, 'compare-duct-now').click(); expect(await count()).toBe(before); await expect(button(page, 'この視点から歩く')).toHaveCount(1);
+  await key(page, 'compare:duct:now').click(); expect(await count()).toBe(before); await expect(button(page, 'この視点から歩く')).toHaveCount(1);
   expect(await gw(page, () => { const r = window.__gw.review; return r.ray([600 + 100, 1200, 9000], [600 + 100, 1200, 0])?.id; })).toBe('CE-1F');
   expect(errors).toEqual([]);
 });
@@ -187,11 +189,11 @@ test('a door and a shutter inside an option: there with it, once, walking or not
   const own = () => gw(page, () => window.__gw.review.nodes().flatMap((n) => n.ids).map((x) => x.replace(/-\dF$/, '')).filter((x) => /^(AD|SH|SK)$/.test(x)).sort().join(' '));
   await scene(page, '室内 経路1'); expect(await own()).toBe('AD SH');
   await scene(page, '室内'); expect(await own()).toBe('');
-  await key(page, 'compare-duct-r1').click(); expect(await own()).toBe('AD SH'); // from outside: as the scene that has it
+  await key(page, 'compare:duct:r1').click(); expect(await own()).toBe('AD SH'); // from outside: as the scene that has it
   await button(page, 'この視点から歩く').click(); expect(await own()).toBe('AD SH');
   await button(page, '開けたまま').click(); await expect.poll(() => gw(page, () => window.__gw.review.doors().doors[0].amount)).toBe(1); expect(await own()).toBe('AD SH');
   await button(page, '閉鎖').click(); expect(await own()).toBe('AD SH SK');
-  await key(page, 'compare-duct-now').click(); expect(await own()).toBe(''); await key(page, 'compare-duct-r1').click(); expect(await own()).toBe('AD SH SK'); // the shutter is still down
+  await key(page, 'compare:duct:now').click(); expect(await own()).toBe(''); await key(page, 'compare:duct:r1').click(); expect(await own()).toBe('AD SH SK'); // the shutter is still down
   await key(page, 'compare-back').click(); expect(await own()).toBe(''); expect(errors).toEqual([]);
 });
 
@@ -199,15 +201,15 @@ test('floors that do not have the same options', async ({ page }) => {
   // 1F knows only two routes; it keeps its own where the third is chosen
   const two = (j) => { const c = j.scenes[0].extras.compare; c.items[1].options.pop(); j.nodes.forEach((n) => { if (n.extras?.compare?.in.duct?.[0] === 'r2') delete n.extras.compare; }); };
   await open(page); await page.setInputFiles('#gw-input', [{ ...glb('1F'), buffer: lib.compareGlb('1F', { change: two }) }, glb('2F')]); await settled(page);
-  await button(page, '全階を表示').click(); await settled(page); await key(page, 'compare-above-show').click(); await key(page, 'compare-duct-r2').click();
+  await button(page, '全階を表示').click(); await settled(page); await key(page, 'compare:above:show').click(); await key(page, 'compare:duct:r2').click();
   const ducts = () => gw(page, () => window.__gw.review.nodes().flatMap((n) => n.ids).filter((x) => x.startsWith('DU')).sort());
   expect(await ducts()).toContain('DU-now-1F'); expect(await ducts()).toContain('DU-r2-2F');
   expect(Object.keys(await now(page))).toEqual(['colour', 'duct', 'opening', 'above']); // in the order of the fuller floor
   // a combination that was not made is not reached by way of a floor that lacks one of the items
   await open(page, { levels: ['1F', '2F'] }); const floor = async (n) => { await page.locator('#gw-floors').getByRole('button', { name: n }).click(); await settled(page); };
-  await floor('2F'); await key(page, 'compare-opening-closed').click(); await floor('1F'); await key(page, 'compare-duct-r2').click(); await floor('2F');
+  await floor('2F'); await key(page, 'compare:opening:closed').click(); await floor('1F'); await key(page, 'compare:duct:r2').click(); await floor('2F');
   expect(await now(page)).toMatchObject({ opening: 'closed', duct: 'now' }); await expect(page.locator('#sr')).toContainText('用意されていない組み合わせになるので、「ダクトの経路」をシーンの案に戻しました');
-  await key(page, 'compare-colour-blue').click(); await expect(page.locator('#sr')).not.toContainText('用意されていない組み合わせ');
+  await key(page, 'compare:colour:blue').click(); await expect(page.locator('#sr')).not.toContainText('用意されていない組み合わせ');
 });
 
 test('what cannot be read is said, and the scenes stay as they were saved', async ({ page }) => {
@@ -225,7 +227,7 @@ test('what cannot be read is said, and the scenes stay as they were saved', asyn
     const c = await gw(page, () => window.__gw.review.compare()); expect(c.items.map((i) => i.id)).toEqual(['colour', 'duct', 'opening', 'above']);
     expect(c.items[0].options.map((o) => o.id)).toEqual(['oak', 'blue', 'dark', 'plain']); expect(c.items[0].name.length).toBeLessThanOrEqual(40); expect(c.items[0].options[0].name).toBe('木目'); expect(c.items[1].now).toBe('now'); expect(c.bad).toBe(2);
     await expect(page.locator('#sr')).toContainText('読めない指定の部品：2か所'); expect(await gw(page, () => window.__hit)).toBeUndefined(); await expect(page.locator('#sr img')).toHaveCount(0);
-    await key(page, 'compare-opening-closed').click(); await expect(key(page, 'compare-duct-r2')).toBeEnabled();
+    await key(page, 'compare:opening:closed').click(); await expect(key(page, 'compare:duct:r2')).toBeEnabled();
   });
   // nodes that say nothing of scenes: only the option that is chosen is there all the same
   await bad((j) => { for (const n of j.nodes) if (n.extras?.compare?.in.colour) delete n.extras.scenes; }, async () => { const ids = await gw(page, () => window.__gw.review.nodes().flatMap((n) => n.ids)); expect(new Set(ids).size).toBe(ids.length); expect(ids).toContain('TB1-2F'); });
@@ -236,6 +238,13 @@ test('what cannot be read is said, and the scenes stay as they were saved', asyn
   await bad((j) => { j.scenes[0].extras.compare = [1]; }, async () => { await expect(page.locator('#sr')).toContainText('この版では読めません'); });
   await bad((j) => { j.scenes[0].extras.compare.items = 'x'; }, async () => { await expect(page.locator('#sr')).not.toContainText('案を見比べる'); });
   expect(errors.filter((e) => !/x:1|404/.test(e))).toEqual([]);
+});
+
+test('a slab of the other option that says nothing of scenes: neither ground nor start', async ({ page }) => {
+  const errors = await open(page, { change: (j) => { for (const n of j.nodes) if (n.extras?.category === '床') { n.extras.compare = { in: { duct: ['r1'] } }; delete n.extras.scenes; } } });
+  const ground = () => gw(page, () => [window.__gw.start.y, window.__gw.floorIndex.triangles]); const [y, without] = await ground();
+  expect(await drawn(page)).not.toContain('FL'); expect(y).not.toBeCloseTo(4, 2);
+  await key(page, 'compare:duct:r1').click(); expect(await drawn(page)).toContain('FL'); expect((await ground())[1]).toBeGreaterThan(without); expect(errors).toEqual([]);
 });
 
 test('left out by ?off=compare,background: as it always was', async ({ page }) => {
@@ -306,9 +315,12 @@ test('a file that asks for nothing opens dark, as before', async ({ page }) => {
 
 test('fine quality: the glass of an option comes and goes with it', async ({ page }) => {
   test.setTimeout(90000);
-  const errors = await open(page); await scene(page, '視点だけ'); await key(page, 'compare-colour-oak').click(); await button(page, 'この視点から歩く').click(); await button(page, '高精細').click();
-  const glass = () => gw(page, () => window.__gw.review.quality().glass); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(true);
-  await key(page, 'compare-colour-dark').click(); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(false);
-  await key(page, 'compare-colour-blue').click(); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(true);
+  const errors = await open(page); await scene(page, '視点だけ'); await key(page, 'compare:colour:dark').click(); await button(page, 'この視点から歩く').click(); await button(page, '高精細').click();
+  const glass = () => gw(page, () => window.__gw.review.quality().glass);
+  await expect.poll(() => gw(page, () => window.__gw.review.quality().mode)).toBe('high'); await page.waitForTimeout(1500); expect(!!(await glass())).toBe(false);
+  await key(page, 'compare:colour:oak').click(); // glass that was not there when it was made fine
+  await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(true);
+  await key(page, 'compare:colour:dark').click(); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(false);
+  await key(page, 'compare:colour:blue').click(); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(true);
   expect(await gw(page, () => window.__gw.review.quality().mode)).toBe('high'); expect(errors).toEqual([]);
 });

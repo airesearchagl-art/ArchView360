@@ -93,7 +93,7 @@ export function createCompare() {
         if (rules.length) of.set(o.userData, { in: rules, scenes: Array.isArray(c.scenes) ? c.scenes : null, file: f, rests: rests(o.userData) });
       });
     },
-    clear() { files = []; of = new Map(); bad = 0; unknown = false; },
+    clear() { files = []; of = new Map(); bad = 0; unknown = false; dropped = []; },
     // The next scene, or other files: as saved again.
     release() { said.clear(); dropped = []; },
     has: (x) => of.has(x),
@@ -134,7 +134,9 @@ export function createCompare() {
     },
     told: () => said.size > 0,
     // Is something shown that the scene would not show?
-    moved: (at) => [...said.keys()].some((id) => files.some((f) => f.items.has(id)) && now(id, at) !== base(id, at)),
+    moved: (at) => [...said.keys()].some((id) => files.some((f) => f.items.has(id) && now(id, at, f) !== base(id, at, f))),
+    // Is there a node that only the option decides on? What a view shows is then not known from its scenes alone.
+    get loose() { return [...of.keys()].some((x) => !Array.isArray(x.scenes)); },
     get bad() { return bad; }, get unknown() { return unknown; }, get over() { return files.some((f) => f.over); }, get dropped() { return dropped; },
     get background() { for (const f of files) if (f.background) return f.background; return null; },
   };

@@ -57,7 +57,7 @@ const CSS = `
 #sr .sr-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 #sr button, #sr input[type=text], #sr select { font: inherit; padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,.3); background: #1b2230; color: #fff; }
 #sr button { cursor: pointer; }
-#sr button[disabled] { opacity: .55; cursor: default; }
+#sr button[disabled], #sr button[aria-disabled=true] { opacity: .55; cursor: default; }
 #sr button[aria-pressed=true] { background: #2563eb; border-color: #2563eb; }
 #sr input[type=text] { width: 100%; box-sizing: border-box; }
 #sr input[type=range] { flex: 1; min-width: 90px; }
@@ -296,8 +296,9 @@ export function createShapeReview(host) {
     }
     if (refit) { if (posed) place(); else { fit(); fitted = true; } refit = false; }
     const settled = compare.settle(at);
-    if (settled || shutters.told() || compare.told()) host.regrid(); // what was said by hand holds for the floors that are shown again
-    if (settled || compare.told()) host.restand(); // and so for where one starts on them
+    const own = settled || compare.told() || compare.loose;
+    if (own || shutters.told()) host.regrid(); // what was said by hand holds for the floors that are shown again
+    if (own) host.restand(); // and so for where one starts on them
     host.wishLook(compare.background);
     refresh();
     if (fitted && !posed) fit(); // again, now that the panel is there and its size is known
@@ -800,7 +801,7 @@ export function createShapeReview(host) {
   // Automatic doors: how they behave for someone who walks.
   function doorRows() {
     if (!doors.count && !doors.still.length) return [];
-    const mode = (label, m, title) => el('button', { type: 'button', 'data-k': `door-${m}`, 'aria-pressed': String(doors.mode === m), title, on: { click: () => { doors.mode = m; refresh(); } } }, label);
+    const mode = (label, m, title) => el('button', { type: 'button', 'data-k': `door-${m}`, 'aria-pressed': String(doors.mode === m), title, on: { click: () => { doors.mode = m; if (compare.told()) quality?.regroup(); refresh(); } } }, label);
     return [el('h2', {}, '自動ドア（中を歩く時）'),
       ...(doors.count ? [el('div', { className: 'sr-row', role: 'group', 'aria-label': '自動ドアの動き' }, mode('自動', 'auto', '近づくと開き、離れると閉まります'), mode('開けたまま', 'open', '歩いている間、すべて開けておきます'), mode('閉めたまま', 'closed', '歩いている間、すべて閉めておきます'),
         mode('シーンの姿', 'scene', '動かさず、シーンに保存された姿で出します')),
@@ -809,14 +810,15 @@ export function createShapeReview(host) {
   }
   // Design options. Only what is there changes: not the eye, the walk, the floor, the tags, the doors...
   function choose(f) { f(); extent = null; host.regrid(); quality?.regroup(); refresh(); }
-  function compareRows() {
+  const NOT_MADE = 'いまのほかの選択とは、組み合わせが用意されていません';
+  function compareRows() { // aria-disabled, not disabled: the focus stays, and a tap says why
     const list = compare.items(at); if (!list.length && !compare.unknown && !compare.bad) return [];
     const warn = (text) => el('p', { className: 'sr-warn' }, text);
     return [el('h2', {}, '案を見比べる'),
       ...list.map((i) => el('div', { className: 'sr-row sr-axis', role: 'group', 'aria-label': i.name }, el('span', { className: 'sr-num' }, i.name),
-        ...i.options.map((o) => el('button', { type: 'button', 'data-k': `compare-${i.id}-${o.id}`, 'aria-pressed': String(o.id === i.now), disabled: o.off, title: o.off ? 'いまのほかの選択とは、組み合わせが用意されていません' : '',
-          on: { click: () => choose(() => compare.pick(i.id, o.id, at)) } }, o.name)))),
-      ...(list.length ? [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'data-k': 'compare-back', disabled: !compare.moved(at), title: '案の選択だけを、シーンに保存された案へ戻します。見ている場所は変わりません', on: { click: () => choose(() => compare.release()) } }, 'シーンの案に戻す'))] : []),
+        ...i.options.map((o) => el('button', { type: 'button', 'data-k': `compare:${i.id}:${o.id}`, 'aria-pressed': String(o.id === i.now), 'aria-disabled': String(o.off), title: o.off ? NOT_MADE : '',
+          on: { click: () => (o.off ? host.message(`${NOT_MADE}。`) : choose(() => compare.pick(i.id, o.id, at))) } }, o.name)))),
+      ...(list.length ? [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'data-k': 'compare-back', 'aria-disabled': String(!compare.moved(at)), title: '案の選択だけを、シーンに保存された案へ戻します。見ている場所は変わりません', on: { click: () => { if (compare.moved(at)) choose(() => compare.release()); } } }, 'シーンの案に戻す'))] : []),
       ...(compare.dropped.length ? [warn(`この階では用意されていない組み合わせになるので、${compare.dropped.map((n) => `「${n}」`).join('')}をシーンの案に戻しました。`)] : []),
       ...(compare.over ? [warn('比較の項目か案が多すぎるので、先に書かれた12個ずつだけを出しています。')] : []),
       ...(compare.unknown ? [warn('このファイルの比較の設定は、この版では読めません（シーンのとおりに出しています）。')] : []),
@@ -854,7 +856,7 @@ export function createShapeReview(host) {
   function shutterRows() {
     const list = shuttersNow(); if (!list.length && !shutters.bad) return [];
     const now = shutters.now(); const down = shutters.canShut(); const without = down ? shutters.without() : 0;
-    const button = (label, state, more = {}) => el('button', { type: 'button', 'data-k': `shutter-${state}`, 'aria-pressed': String(now === state), ...more, on: { click: () => { shutters.set(state); extent = null; host.regrid(); refresh(); } } }, label);
+    const button = (label, state, more = {}) => el('button', { type: 'button', 'data-k': `shutter-${state}`, 'aria-pressed': String(now === state), ...more, on: { click: () => { shutters.set(state); extent = null; host.regrid(); if (compare.told()) quality?.regroup(); refresh(); } } }, label);
     const name = (s) => `${s.level}　${s.id ?? '番号なし（まとめて）'}`;
     const kept = list.filter((s) => shutters.get(s.key)).flatMap((s) => [...s.frame, ...s.curtain].filter((d) => seen(d) && !shown(s.part, d)).map((d) => s.part.tags.unit(d))); // told to be there, but its category is off
     return [el('h2', {}, 'シャッター'),
