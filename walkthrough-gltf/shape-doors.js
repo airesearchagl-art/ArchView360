@@ -134,11 +134,12 @@ export function createDoors() {
     due: (on) => (on && mode !== 'scene' && doors.length > 0) !== moving,
     // Is this node drawn (x: its extras, at: the view)? undefined: not ours to say. While someone walks, a door
     // that is in the view, in either pose, is its shut leaves, moved. So it is never drawn twice.
-    seen(x, at) {
+    // there: is a pose of it in the view; the scenes say so, or a design option that was chosen by hand.
+    seen(x, at, there = seenIn) {
       const e = moving && extras.get(x); if (!e) return undefined;
       if (e.bare) return false;
       if (!e.door.open.length) return undefined;
-      return !e.open && [...e.door.shut, ...e.door.open].some((d) => seenIn(d, at));
+      return !e.open && [...e.door.shut, ...e.door.open].some((d) => there(d, at));
     },
     has: (x) => extras.has(x),
     // One frame. -> something moved

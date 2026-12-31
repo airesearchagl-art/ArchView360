@@ -109,7 +109,7 @@ function el(tag, props = {}, ...kids) {
 }
 
 // host = { scene, canvas, renderer, walkCamera, floors(), reload(), message(text), xrActive(), selfCheck,
-//   footing(eye), walkFrom(pose), look, looks, setLook(key), wishLook(key) }
+//   footing(eye), walkFrom(pose), usualEye(), restand(), look, looks, setLook(key), wishLook(key) }
 // How a picture lets light through: 'none' (every pixel solid), 'holes' (solid
 // with holes, e.g. punched metal) or 'veil' (nowhere solid, e.g. figured glass).
 export function seeThrough(map) {
@@ -152,7 +152,7 @@ export function createShapeReview(host) {
   let picked = null;                 // labels of the floors ticked to be shown together, or null: one floor
   let together = null;               // those that are loaded that way
   let cuts = [null, null, null];     // per axis: { at, faces, open, lines } of the shown categories
-  const quality = uses('quality') ? createQuality({ scene, canvas, renderer, lights: { sky, sun }, message: host.message, changed: () => refresh(), optional: (o) => compare.has(o.userData), left: (o) => compare.seen(o.userData, at) === false }) : null; // finer, for someone who walks
+  const quality = uses('quality') ? createQuality({ scene, canvas, renderer, lights: { sky, sun }, message: host.message, changed: () => refresh(), optional: (o) => compare.has(o.userData), left: (o) => compare.has(o.userData) && !drawn(o) }) : null; // finer, for someone who walks
   let fresh = true;
   let refit = false;                 // set when other floors are added or left out
   const tags = createTags();         // what is switched on and off, also for floors that are shown later; reference points start off
@@ -215,7 +215,7 @@ export function createShapeReview(host) {
   // Is a node (x: its extras) or a member there at all in this view, before the categories are asked?
   // Everything that shows, counts, finds, measures or cuts something asks here.
   // What belongs to an option that is not chosen is not there, whatever was said of a shutter in it.
-  const ruled = (x) => { const c = compare.seen(x, at); return c === false ? false : shutters.seen(x) ?? doors.seen(x, at) ?? c; };
+  const ruled = (x) => (compare.out(x, at) ? false : shutters.seen(x) ?? doors.seen(x, at, compare.there) ?? (compare.has(x) ? compare.there(x, at) : undefined));
   function seen(x) {
     const nodes = held.get(x); if (!nodes) return ruled(x) ?? seenIn(x, at);
     const say = nodes.map(ruled); return say.every((v) => v === undefined) ? seenIn(x, at) : nodes.some((d, i) => say[i] ?? seenIn(d, at));
@@ -295,7 +295,9 @@ export function createShapeReview(host) {
       if (bounds().isEmpty() && scenes().length) { const n = scenes().findIndex((s) => s.levels.includes(info.level)); if (n >= 0) { sceneNow = n; apply(n); } } // nothing was visible when it was exported
     }
     if (refit) { if (posed) place(); else { fit(); fitted = true; } refit = false; }
-    if (shutters.told() || compare.told()) host.regrid(); // what was said by hand holds for the floors that are shown again
+    const settled = compare.settle(at);
+    if (settled || shutters.told() || compare.told()) host.regrid(); // what was said by hand holds for the floors that are shown again
+    if (settled || compare.told()) host.restand(); // and so for where one starts on them
     host.wishLook(compare.background);
     refresh();
     if (fitted && !posed) fit(); // again, now that the panel is there and its size is known
@@ -625,7 +627,7 @@ export function createShapeReview(host) {
     const s = scenes()[n];
     if (!s || s.shows) {
       sync(); at = n + 1; extent = null;
-      doors.mode = 'auto'; shutters.forget(); if (compare.told()) { compare.release(); quality?.regroup(); }
+      doors.mode = 'auto'; shutters.forget(); compare.release(); quality?.regroup();
       tags.showAll(); tags.anyValue(); view.section = [null, null, null]; view.flip = [false, false, false]; view.changes = false;
       if (selected && selected.part && !seen(selected.part.info.members[selected.index])) selected = null;
       host.regrid();
@@ -809,13 +811,16 @@ export function createShapeReview(host) {
   function choose(f) { f(); extent = null; host.regrid(); quality?.regroup(); refresh(); }
   function compareRows() {
     const list = compare.items(at); if (!list.length && !compare.unknown && !compare.bad) return [];
+    const warn = (text) => el('p', { className: 'sr-warn' }, text);
     return [el('h2', {}, '案を見比べる'),
       ...list.map((i) => el('div', { className: 'sr-row sr-axis', role: 'group', 'aria-label': i.name }, el('span', { className: 'sr-num' }, i.name),
         ...i.options.map((o) => el('button', { type: 'button', 'data-k': `compare-${i.id}-${o.id}`, 'aria-pressed': String(o.id === i.now), disabled: o.off, title: o.off ? 'いまのほかの選択とは、組み合わせが用意されていません' : '',
           on: { click: () => choose(() => compare.pick(i.id, o.id, at)) } }, o.name)))),
       ...(list.length ? [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'data-k': 'compare-back', disabled: !compare.moved(at), title: '案の選択だけを、シーンに保存された案へ戻します。見ている場所は変わりません', on: { click: () => choose(() => compare.release()) } }, 'シーンの案に戻す'))] : []),
-      ...(compare.unknown ? [el('p', { className: 'sr-warn' }, 'このファイルの比較の設定は、この版では読めません（シーンのとおりに出しています）。')] : []),
-      ...(compare.bad ? [el('p', { className: 'sr-warn' }, `読めない指定の部品：${compare.bad}か所（シーンのとおりに出しています）`)] : [])];
+      ...(compare.dropped.length ? [warn(`この階では用意されていない組み合わせになるので、${compare.dropped.map((n) => `「${n}」`).join('')}をシーンの案に戻しました。`)] : []),
+      ...(compare.over ? [warn('比較の項目か案が多すぎるので、先に書かれた12個ずつだけを出しています。')] : []),
+      ...(compare.unknown ? [warn('このファイルの比較の設定は、この版では読めません（シーンのとおりに出しています）。')] : []),
+      ...(compare.bad ? [warn(`読めない指定の部品：${compare.bad}か所（シーンのとおりに出しています）`)] : [])];
   }
   // What is seen outside the model.
   function lookRows() {
@@ -938,7 +943,7 @@ export function createShapeReview(host) {
       : [['ドラッグ: 回す ／ ホイール: 寄る ／ 右ドラッグかShift+ドラッグ: 平行移動 ／ クリック: 部材を選ぶ'], ['1本指: 回す ／ 2本指: 寄る・動かす ／ タップ: 部材を選ぶ']];
     panel.replaceChildren(
       el('div', { className: 'sr-head' }, el('span', { className: 'sr-title' }, '形状確認'),
-        el('button', { type: 'button', 'data-k': 'walk', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; refresh(); } } }, '中を歩く'),
+        el('button', { type: 'button', 'data-k': 'walk', 'aria-pressed': String(walking), on: { click: () => { walking = !walking; if (walking) host.usualEye(); refresh(); } } }, '中を歩く'),
         el('button', { type: 'button', 'data-k': 'fold', 'aria-controls': 'sr', 'aria-expanded': String(!folded), title: folded ? 'パネルを開きます' : 'パネルをたたみ、この行だけ残します',
           on: { click: () => { folded = !folded; refresh(); place(); } } }, folded ? '開く' : 'たたむ')),
       el('p', { className: 'sr-help', 'data-help': walking ? 'walk' : 'orbit' }, el('span', { className: 'gw-m' }, help[0][0]), el('span', { className: 'gw-t' }, help[1][0])),
@@ -1022,7 +1027,7 @@ export function createShapeReview(host) {
       quality: (m) => { if (m) { quality.choose(m); refresh(); } return quality && quality.state(); }, slow: quality?.slow,
       doors: () => ({ mode: doors.mode, still: doors.still, doors: doors.state() }),
       compare: () => ({ items: compare.items(at).map((i) => ({ id: i.id, name: i.name, now: i.now, options: i.options.map((o) => ({ id: o.id, name: o.name, off: o.off, aid: o.aid })) })), bad: compare.bad, unknown: compare.unknown, moved: compare.moved(at) }),
-      nodes: () => parts.flatMap((p) => { const s = []; p.root.traverse((o) => { if (o.isMesh && o.visible && o.userData.ranges) s.push({ ids: [...new Set(o.userData.ranges.map(([i]) => p.info.members[i].id))], color: o.material.color.getHexString() }); }); return s; }),
+      nodes: () => parts.flatMap((p) => { const s = []; p.root.traverse((o) => { if (o.isMesh && o.visible && o.userData.ranges) s.push({ ids: [...new Set(o.userData.ranges.map(([i]) => p.info.members[i].id))], color: o.material.color.getHexString(), triangles: o.geometry.index.count / 3 }); }); return s; }),
       scene: goScene, scenes, view: () => { cam.updateMatrixWorld(); return { scene: sceneNow, at, flat: orbit.flat, matrix: cam.matrixWorld.toArray(), projection: cam.projectionMatrix.toArray(), eye: cam.position.toArray() }; },
       // the cut faces, in mm: area by member, and the members that do not close
       caps: () => cuts.map((k) => k && { at: k.at, open: [...new Set(k.open.map((o) => o.owner.info.members[o.member].id))], lines: k.lines.length / 2,

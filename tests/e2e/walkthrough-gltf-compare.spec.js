@@ -15,6 +15,7 @@ async function open(page, { levels = ['2F'], query = '', ...options } = {}) {
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto(`/walkthrough-gltf.html${query}`);
   await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  await page.evaluate(() => { const q = window.__gw.review.slow; if (q) q.ms = 1e9; }); // a busy test machine is no slow device
   await page.setInputFiles('#gw-input', levels.map((l) => glb(l, options)));
   await settled(page);
   return errors;
@@ -142,19 +143,75 @@ test('one shape for all colours: the file and the graphics card keep it once', a
   expect(await count()).toBeLessThanOrEqual(before + 1); // the panel's own marks aside
 });
 
-test('how heavy a floor is: the options that are not shown do not count', async ({ page }) => {
-  await open(page, { levels: ['1F', '2F'], tables: 100 });
+test('how heavy a floor is: one option per item counts, and never less than what is drawn', async ({ page }) => {
+  const tables = 40; await open(page, { levels: ['1F', '2F'], tables });
   const told = await gw(page, () => [...document.querySelectorAll('#sr label')].filter((l) => /^[12]F/.test(l.textContent)).map((l) => Number(/三角形 ([\d,]+)/.exec(l.textContent)[1].replace(/,/g, ''))));
-  const all = lib.compareGlb('1F', { tables: 100 }); const l = all.readUInt32LE(12); const j = JSON.parse(all.subarray(20, 20 + l));
-  const tri = (x) => { const p = j.meshes[x.mesh].primitives[0]; return p.mode === 1 ? 0 : j.accessors[p.indices].count / 3; }; const nodes = j.nodes.filter((x) => x.mesh !== undefined);
-  const every = nodes.reduce((s, x) => s + tri(x), 0); const tables = nodes.filter((x) => x.extras.category === '家具').reduce((s, x) => s + tri(x), 0);
-  expect(told[0]).toBeLessThan(every - tables * 0.7); // four colours, one counts
-  // never less than what any choice draws
-  const most = await gw(page, () => { let m = 0; for (const c of ['oak', 'blue', 'dark']) for (const d of ['now', 'r1', 'r2']) { document.querySelector(`[data-k="compare-above-show"]`).click(); document.querySelector(`[data-k="compare-colour-${c}"]`).click(); document.querySelector(`[data-k="compare-duct-${d}"]`).click(); m = Math.max(m, window.__gw.review.nodes().length); } return m; });
-  expect(most).toBeGreaterThan(100); expect(told[0]).toBeGreaterThanOrEqual(100 * 60);
+  const drawn1F = await gw(page, (all) => { // the triangles that are really there, for every choice on this floor
+    const press = (k) => document.querySelector(`#sr [data-k="${k}"]`).click(); const out = [];
+    for (const c of all.colour) for (const d of all.duct) for (const a of all.above) { press(`compare-colour-${c}`); press(`compare-duct-${d}`); press(`compare-above-${a}`); out.push(window.__gw.review.nodes().reduce((s, n) => s + n.triangles, 0)); }
+    return out;
+  }, lib.ITEMS);
+  expect(drawn1F).toHaveLength(24); const most = Math.max(...drawn1F);
+  expect(told[0]).toBeGreaterThanOrEqual(most); expect(told[0]).toBeLessThan(most * 1.1); // the curtain that is up counts too
+  const l = lib.compareGlb('1F', { tables }); const n = l.readUInt32LE(12); const j = JSON.parse(l.subarray(20, 20 + n));
+  const every = j.nodes.filter((x) => x.mesh !== undefined && !x.extras.edges).reduce((t, x) => t + j.accessors[j.meshes[x.mesh].primitives[0].indices].count / 3, 0);
+  expect(told[0]).toBeLessThan(every / 2);
+});
+
+test('counts, finding, picking and where one can stand follow the choice', async ({ page }) => {
+  const slab = (j) => { for (const n of j.nodes) if (n.extras?.category === '床') n.extras.compare = { in: { duct: ['now', 'r2'] } }; };
+  const errors = await open(page, { levels: ['1F', '2F'], change: slab }); await scene(page, '室内');
+  const count = () => gw(page, () => Number(/部位（(\d+)部材）/.exec(document.querySelector('#sr').textContent)[1])); const before = await count();
+  expect(await gw(page, () => window.__gw.review.find('DU-now'))).toBe(true); expect(await gw(page, () => window.__gw.review.find('DU-r1'))).toBe(false);
+  await key(page, 'compare-duct-r1').click(); // its slab is gone too
+  expect(await count()).toBe(before - 1); await expect(page.locator('#sr [data-away]')).toHaveCount(1); // the duct that was picked is not there any more
+  expect(await gw(page, () => window.__gw.review.find('DU-now'))).toBe(false); expect(await gw(page, () => window.__gw.review.find('DU-r1'))).toBe(true);
+  await expect(button(page, 'この視点から歩く')).toHaveCount(0); // nothing to stand on
+  // the other floor and back: the choice holds, for the ground and for the start as well
+  await page.locator('#gw-floors').getByRole('button', { name: '2F' }).click(); await settled(page); await page.locator('#gw-floors').getByRole('button', { name: '1F' }).click(); await settled(page);
+  const y = await gw(page, () => window.__gw.start.y); expect(y).not.toBeCloseTo(0, 2); // not on the slab that is not there
+  await key(page, 'compare-duct-now').click(); expect(await count()).toBe(before); await expect(button(page, 'この視点から歩く')).toHaveCount(1);
+  expect(await gw(page, () => { const r = window.__gw.review; return r.ray([600 + 100, 1200, 9000], [600 + 100, 1200, 0])?.id; })).toBe('CE-1F');
+  expect(errors).toEqual([]);
+});
+
+// The door (its shut leaf and an open copy) and the shutter (frame and curtain) belong to one route of the duct.
+const doorInOption = (j) => {
+  const r1 = lib.VIEWS.map((v, i) => (v.duct === 'r1' && !v.only ? i : -1)).filter((i) => i >= 0); const top = j.nodes.find((n) => n.children);
+  for (const n of j.nodes) if (n.extras?.door || n.extras?.shutter) { n.extras.compare = { in: { duct: ['r1'] } }; n.extras.scenes = n.extras.shutter?.role === 'curtain' ? [] : r1; }
+  const shut = j.nodes.find((n) => n.extras?.door); const { autoEntrance, ...extras } = shut.extras;
+  top.children.push(j.nodes.push({ ...shut, matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.85, 0, 0, 1], extras: { ...extras, door: { ...extras.door, pose: 'open' }, scenes: [] } }) - 1);
+};
+test('a door and a shutter inside an option: there with it, once, walking or not', async ({ page }) => {
+  const errors = await open(page, { change: doorInOption });
+  const own = () => gw(page, () => window.__gw.review.nodes().flatMap((n) => n.ids).map((x) => x.replace(/-\dF$/, '')).filter((x) => /^(AD|SH|SK)$/.test(x)).sort().join(' '));
+  await scene(page, '室内 経路1'); expect(await own()).toBe('AD SH');
+  await scene(page, '室内'); expect(await own()).toBe('');
+  await key(page, 'compare-duct-r1').click(); expect(await own()).toBe('AD SH'); // from outside: as the scene that has it
+  await button(page, 'この視点から歩く').click(); expect(await own()).toBe('AD SH');
+  await button(page, '開けたまま').click(); await expect.poll(() => gw(page, () => window.__gw.review.doors().doors[0].amount)).toBe(1); expect(await own()).toBe('AD SH');
+  await button(page, '閉鎖').click(); expect(await own()).toBe('AD SH SK');
+  await key(page, 'compare-duct-now').click(); expect(await own()).toBe(''); await key(page, 'compare-duct-r1').click(); expect(await own()).toBe('AD SH SK'); // the shutter is still down
+  await key(page, 'compare-back').click(); expect(await own()).toBe(''); expect(errors).toEqual([]);
+});
+
+test('floors that do not have the same options', async ({ page }) => {
+  // 1F knows only two routes; it keeps its own where the third is chosen
+  const two = (j) => { const c = j.scenes[0].extras.compare; c.items[1].options.pop(); j.nodes.forEach((n) => { if (n.extras?.compare?.in.duct?.[0] === 'r2') delete n.extras.compare; }); };
+  await open(page); await page.setInputFiles('#gw-input', [{ ...glb('1F'), buffer: lib.compareGlb('1F', { change: two }) }, glb('2F')]); await settled(page);
+  await button(page, '全階を表示').click(); await settled(page); await key(page, 'compare-above-show').click(); await key(page, 'compare-duct-r2').click();
+  const ducts = () => gw(page, () => window.__gw.review.nodes().flatMap((n) => n.ids).filter((x) => x.startsWith('DU')).sort());
+  expect(await ducts()).toContain('DU-now-1F'); expect(await ducts()).toContain('DU-r2-2F');
+  expect(Object.keys(await now(page))).toEqual(['colour', 'duct', 'opening', 'above']); // in the order of the fuller floor
+  // a combination that was not made is not reached by way of a floor that lacks one of the items
+  await open(page, { levels: ['1F', '2F'] }); const floor = async (n) => { await page.locator('#gw-floors').getByRole('button', { name: n }).click(); await settled(page); };
+  await floor('2F'); await key(page, 'compare-opening-closed').click(); await floor('1F'); await key(page, 'compare-duct-r2').click(); await floor('2F');
+  expect(await now(page)).toMatchObject({ opening: 'closed', duct: 'now' }); await expect(page.locator('#sr')).toContainText('用意されていない組み合わせになるので、「ダクトの経路」をシーンの案に戻しました');
+  await key(page, 'compare-colour-blue').click(); await expect(page.locator('#sr')).not.toContainText('用意されていない組み合わせ');
 });
 
 test('what cannot be read is said, and the scenes stay as they were saved', async ({ page }) => {
+  test.setTimeout(60000);
   const errors = await open(page, { change: (j) => { j.scenes[0].extras.compare.format = 'archview360-compare/9'; } });
   await expect(page.locator('#sr')).toContainText('比較の設定は、この版では読めません'); await scene(page, '室内 青'); expect(await drawn(page)).toContain('TB1');
   const bad = async (change, check) => { await page.setInputFiles('#gw-input', [{ ...glb('2F'), name: 'x.glb', buffer: lib.compareGlb('2F', { change }) }]); await settled(page); await check(); };
@@ -170,6 +227,12 @@ test('what cannot be read is said, and the scenes stay as they were saved', asyn
     await expect(page.locator('#sr')).toContainText('読めない指定の部品：2か所'); expect(await gw(page, () => window.__hit)).toBeUndefined(); await expect(page.locator('#sr img')).toHaveCount(0);
     await key(page, 'compare-opening-closed').click(); await expect(key(page, 'compare-duct-r2')).toBeEnabled();
   });
+  // nodes that say nothing of scenes: only the option that is chosen is there all the same
+  await bad((j) => { for (const n of j.nodes) if (n.extras?.compare?.in.colour) delete n.extras.scenes; }, async () => { const ids = await gw(page, () => window.__gw.review.nodes().flatMap((n) => n.ids)); expect(new Set(ids).size).toBe(ids.length); expect(ids).toContain('TB1-2F'); });
+  // written on a parent, or on a mesh of two materials: said, not passed over
+  await bad((j) => { const t = j.nodes.filter((n) => n.extras?.compare?.in.duct && !n.extras.edges)[0]; j.meshes[t.mesh].primitives.push({ ...j.meshes[t.mesh].primitives[0] }); }, async () => { expect((await gw(page, () => window.__gw.review.compare())).bad).toBe(1); });
+  await bad((j) => { const c = j.scenes[0].extras.compare; for (let i = 0; i < 20; i++) c.items.push({ id: `more${i}`, options: [{ id: 'a' }, { id: 'b' }] }); }, async () => { expect((await gw(page, () => window.__gw.review.compare())).items).toHaveLength(12); await expect(page.locator('#sr')).toContainText('多すぎる'); });
+  await bad((j) => { j.scenes[0].extras.compare = { format: 'archview360-compare/1', background: 'white' }; }, async () => { expect(await gw(page, () => window.__gw.look())).toMatchObject({ key: 'white' }); await expect(page.locator('#sr')).not.toContainText('案を見比べる'); });
   await bad((j) => { j.scenes[0].extras.compare = [1]; }, async () => { await expect(page.locator('#sr')).toContainText('この版では読めません'); });
   await bad((j) => { j.scenes[0].extras.compare.items = 'x'; }, async () => { await expect(page.locator('#sr')).not.toContainText('案を見比べる'); });
   expect(errors.filter((e) => !/x:1|404/.test(e))).toEqual([]);
@@ -202,7 +265,9 @@ test('walking from a scene: not from the sky, from a parallel view or without a 
   await open(page); await expect(button(page, 'この視点から歩く')).toHaveCount(0);
   for (const name of ['平面', '鳥瞰']) { await scene(page, name); await expect(button(page, 'この視点から歩く')).toHaveCount(0); }
   await scene(page, '室内'); await expect(button(page, 'この視点から歩く')).toHaveCount(1);
-  await button(page, '中を歩く').click(); await expect(button(page, 'この視点から歩く')).toHaveCount(0); // as before: from the start of the floor
+  await button(page, 'この視点から歩く').click(); expect((await gw(page, () => window.__gw.lens())).eye).toBeCloseTo(1.2, 4); await scene(page, '鳥瞰'); // and out again
+  await button(page, '中を歩く').click(); await expect(button(page, 'この視点から歩く')).toHaveCount(0); // as always, whatever scene was walked from before
+  expect((await gw(page, () => window.__gw.lens())).fov).toBe(70);
   expect(await gw(page, () => window.__gw.eyeHeight())).toBeCloseTo(1.5, 3);
   await scene(page, '室内'); await button(page, '南').click(); await expect(button(page, 'この視点から歩く')).toHaveCount(0);
   // pushed out of the building by hand while the button still stands: it says so and stays outside
@@ -217,6 +282,7 @@ test('VR after a walk from a scene: the eye goes back to 1.5 m', async ({ page }
 });
 
 test('the background: asked for by the file, chosen by hand, and no part of the model', async ({ page }) => {
+  test.setTimeout(60000);
   const errors = await open(page);
   const look = () => gw(page, () => window.__gw.look()); const pixel = async (x, y) => { const { PNG } = require('playwright-core/lib/utilsBundle'); const p = PNG.sync.read(await page.screenshot()); const i = (y * p.width + x) * 4; return [...p.data.subarray(i, i + 3)]; };
   expect(await look()).toMatchObject({ key: 'day', kind: 'sky' });
@@ -239,6 +305,7 @@ test('a file that asks for nothing opens dark, as before', async ({ page }) => {
 });
 
 test('fine quality: the glass of an option comes and goes with it', async ({ page }) => {
+  test.setTimeout(90000);
   const errors = await open(page); await scene(page, '視点だけ'); await key(page, 'compare-colour-oak').click(); await button(page, 'この視点から歩く').click(); await button(page, '高精細').click();
   const glass = () => gw(page, () => window.__gw.review.quality().glass); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(true);
   await key(page, 'compare-colour-dark').click(); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(false);

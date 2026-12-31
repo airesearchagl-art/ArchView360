@@ -19,7 +19,7 @@
 // (X = x, Y = -z, Z = y), which are SketchUp's own axes.
 
 import * as THREE from 'three';
-import { readCompare } from './shape-compare.js';
+import { readCompare, rulesOf } from './shape-compare.js';
 
 const LIMIT = { triangles: 6e6, edges: 1.5e6, categories: 60 };
 const SPEC_GLOSS = 'KHR_materials_pbrSpecularGlossiness'; // SketchUp 2026 writes it; three.js no longer reads it
@@ -78,7 +78,7 @@ function optionWeights(json) {
   const said = readCompare(sceneOf(json).extras); const items = said && said.items; const by = new Map();
   return {
     add(node, n) {
-      const rule = items && Object.entries(node.extras?.compare?.in || {}).find(([id, v]) => items.has(id) && Array.isArray(v) && v.some((o) => items.get(id).options.has(o)));
+      const rule = items && node.extras?.compare !== undefined && rulesOf(node.extras.compare, items)?.[0];
       if (!rule) return false;
       if (!by.has(rule[0])) by.set(rule[0], new Map());
       for (const o of new Set(rule[1])) by.get(rule[0]).set(o, (by.get(rule[0]).get(o) || 0) + n);

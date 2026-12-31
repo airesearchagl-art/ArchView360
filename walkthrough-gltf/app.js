@@ -615,6 +615,9 @@ const review = createShapeReview({
   looks: uses('background') ? LOOKS : null, look: lookKey,
   setLook: (k) => { look.said = k; try { localStorage.setItem(LOOK_KEY, k); } catch { /* private mode */ } },
   wishLook: (k) => { look.wish = Object.hasOwn(FLAT, k ?? '') ? k : null; },
+  usualEye: () => usualEye(),
+  // Find the start again, unless it was saved or given: other things are there now than when it was looked for.
+  restand: () => { if (switching && startPose && !['saved', 'url'].includes(startPose.auto)) standOn(switching); },
   // The floor under an eye (world, m), or null: a storey's own floor before the top of a table on it.
   footing: (eye) => {
     if (!floorIndex) return null;
