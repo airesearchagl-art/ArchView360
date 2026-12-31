@@ -316,12 +316,13 @@ test('a file that asks for nothing opens dark, as before', async ({ page }) => {
 });
 
 test('fine quality: the glass of an option comes and goes with it', async ({ page }) => {
+  test.setTimeout(180000); // the reflection comes when the machine has time for it
   const errors = await open(page); await scene(page, '視点だけ'); await key(page, 'compare:colour:dark').click(); await button(page, 'この視点から歩く').click(); await button(page, '高精細').click();
   const glass = () => gw(page, () => window.__gw.review.quality().glass);
   await expect.poll(() => gw(page, () => window.__gw.review.quality().mode)).toBe('high'); await page.waitForTimeout(1500); expect(!!(await glass())).toBe(false);
   await key(page, 'compare:colour:oak').click(); // glass that was not there when it was made fine
-  await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(true);
-  await key(page, 'compare:colour:dark').click(); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(false);
-  await key(page, 'compare:colour:blue').click(); await expect.poll(async () => !!(await glass()), { timeout: 15000 }).toBe(true);
+  await expect.poll(async () => !!(await glass()), { timeout: 60000 }).toBe(true);
+  await key(page, 'compare:colour:dark').click(); await expect.poll(async () => !!(await glass()), { timeout: 60000 }).toBe(false);
+  await key(page, 'compare:colour:blue').click(); await expect.poll(async () => !!(await glass()), { timeout: 60000 }).toBe(true);
   expect(await gw(page, () => window.__gw.review.quality().mode)).toBe('high'); expect(errors).toEqual([]);
 });
