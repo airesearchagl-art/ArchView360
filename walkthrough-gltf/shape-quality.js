@@ -105,7 +105,8 @@ function roomLight(renderer) {
   try { return make.fromScene(room, 0.03); } finally { make.dispose(); for (const x of made) x.dispose(); }
 }
 
-// host = { scene, canvas, renderer, lights: { sky, sun }, message(text) }
+// host = { scene, canvas, renderer, lights: { sky, sun }, message(text), optional(node), left(node) }
+//   optional: it belongs to a design option (shape-compare.js); left: to one that is not chosen now
 export function createQuality(host) {
   const { scene, renderer } = host; const gl = renderer.getContext();
   let mode = 'light'; try { const s = localStorage.getItem(KEY); if (SPEC[s]) mode = s; } catch { /* private mode */ }
@@ -259,7 +260,7 @@ export function createQuality(host) {
   function planesOf() {
     const found = new Map(); const a = new THREE.Vector3(); const b = new THREE.Vector3(); const c = new THREE.Vector3(); const n = new THREE.Vector3(); let count = 0;
     for (const o of meshes()) {
-      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || frosted(o.material) || !o.geometry.index) continue;
+      if (!o.isMesh || Array.isArray(o.material) || !o.material.userData.see || frosted(o.material) || !o.geometry.index || host.left?.(o)) continue;
       const pos = o.geometry.attributes.position; const idx = o.geometry.index; o.updateWorldMatrix(true, false);
       if ((count += idx.count / 3) > MIRROR.triangles) return []; // figured or curved glass without end: no reflections, rather than a stop
       for (let i = 0; i + 2 < idx.count; i += 3) {
@@ -367,6 +368,14 @@ export function createQuality(host) {
     const u = kit.glass.uniforms; u.show.value = ease(show); u.soft.value = 1 - ease(clear);
   }
 
+  // Another design option is there: its glass takes the place of the other one's. Glass that is always there keeps its reflection.
+  const letGo = () => { for (const p of mirrors || []) for (const m of p.faces) { m.geometry.deleteAttribute('position'); m.geometry.dispose(); } mirrors = null; };
+  function regroup() {
+    if (!mirrors) return; let some = false;
+    for (const o of meshes()) if (o.isMesh && !Array.isArray(o.material) && o.material.userData.see && host.optional?.(o)) { some = true; break; }
+    if (some) { plain(); drop(); aim = null; letGo(); settled = -1; dirty = true; }
+  }
+
   // ---- in and out
   function off() {
     plain(); if (now === 'light') return; now = 'light';
@@ -376,7 +385,7 @@ export function createQuality(host) {
   }
   function free() {
     off(); unround(); frost.clear(); aim = null; for (const f of fine.values()) { f.map = f.bumpMap = null; f.dispose(); } fine.clear(); back.clear();
-    for (const p of mirrors || []) for (const m of p.faces) { m.geometry.deleteAttribute('position'); m.geometry.dispose(); } mirrors = null;
+    letGo();
     if (kit) { kit.room?.dispose(); for (const t of Object.values(kit.targets)) { t.depthTexture?.dispose(); t.dispose(); } for (const x of [...kit.made, kit.shades, kit.soften, kit.lay, kit.glass]) x?.dispose(); kit = null; }
   }
   function fail(why) { free(); mode = 'light'; trouble = null; host.message(`画質を「軽量」に戻しました：${why}`); host.changed(); }
@@ -418,6 +427,7 @@ export function createQuality(host) {
     control(walks, away) { if (!this.due(walks, away)) return false; if (walks && mode !== 'light') on(mode); else off(); if (mode === 'light' || away) free(); return true; },
     resize() { if (now !== 'light') { try { fit(); stale = dirty = true; movedAt = performance.now(); } catch (e) { fail(String(e.message || e)); } } },
     touch() { stale = dirty = true; movedAt = performance.now(); }, // something in the room moves
+    regroup,
     changed() { stale = dirty = true; settled = -1; }, // something came or went, was marked or not: at once, no softening
     // Before the picture is drawn.
     before(cam) {

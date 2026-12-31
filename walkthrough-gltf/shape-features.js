@@ -8,6 +8,8 @@ const USED = {
   doors: true,                       // automatic doors that open for someone who walks (shape-doors.js)
   shutters: true,                    // shutters up, down or away by hand (shape-shutters.js)
   quality: true,                     // gloss, shades and reflections for someone who walks (shape-quality.js)
+  compare: true,                     // design options, chosen one item at a time (shape-compare.js)
+  background: true,                  // what is seen outside the model: dark, a day sky, grey, white (app.js)
 };
 
 const off = new Set((new URLSearchParams(typeof location === 'undefined' ? '' : location.search).get('off') || '').split(','));

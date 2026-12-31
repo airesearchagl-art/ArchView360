@@ -34,13 +34,17 @@ import { KTX2Loader } from '../vendor/three-addons/loaders/KTX2Loader.js';
 import { MeshoptDecoder } from '../vendor/three-addons/libs/meshopt_decoder.module.js';
 import { createShapeReview, seeThrough, shapeInfo } from './shape-review.js';
 import { NotReadable, floorOf, isMarked, isSketchUp, parseLevels, peek, peekFile, placedTriangles, readStandard } from './shape-standard.js';
+import { fovFor } from './shape-scenes.js';
+import { uses } from './shape-features.js';
 import { acceptHandoff } from './handoff.js';
 import './zip3d.js'; // sets globalThis.AV360Zip3D (the panorama page loads the same file as a classic script)
 
 const Zip3D = globalThis.AV360Zip3D;
 
 const SPEC = Object.freeze({
-  eyeHeight: 1.5,          // eye above the floor, desktop and VR (m)
+  eyeHeight: 1.5,          // eye above the floor, desktop and VR (m); on the desktop a walk that starts from a scene keeps the scene's own
+  fov: 70,                 // vertical, on the desktop (deg); the same goes for this
+  footing: [0.5, 3.0],     // a scene can be walked from when there is a floor this far under its eye (m)
   moveSpeed: 1.4,          // walking speed (m/s)
   fastFactor: 3,           // Shift on desktop
   vrFastFactor: 2.5,       // trigger held on the left controller
@@ -87,7 +91,32 @@ renderer.xr.setFramebufferScaleFactor(SPEC.xrFramebufferScale);
 renderer.xr.setFoveation(1);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x202020);
+// What is seen outside the model. Only a picture behind everything: no part of the model, so it is
+// never measured, cut, picked or stood on, and it gives no light. For the shape review; the baked
+// walkthrough keeps the dark one.
+const LOOKS = [['dark', '標準（暗い）'], ['day', '明るい昼空'], ['gray', '薄いグレー'], ['white', '白']];
+const LOOK_KEY = 'gw-background';      // what was chosen on this device
+const FLAT = { dark: 0x202020, day: 0xcfe2f2, gray: 0xd9dbde, white: 0xffffff };
+const look = { said: null, wish: null, now: '', made: new Map() };
+try { const k = localStorage.getItem(LOOK_KEY); if (Object.hasOwn(FLAT, k ?? '')) look.said = k; } catch { /* private mode */ }
+function skyPicture() { // blue above, white at the horizon, pale ground below
+  const cv = document.createElement('canvas'); cv.width = 4; cv.height = 512; const x = cv.getContext('2d');
+  if (!x) return new THREE.Color(FLAT.day);
+  const g = x.createLinearGradient(0, 0, 0, cv.height);
+  for (const [at, c] of [[0, '#4f8fd0'], [0.3, '#8fbfe8'], [0.495, '#e6f0f8'], [0.505, '#cdd0cb'], [1, '#b3b5af']]) g.addColorStop(at, c);
+  x.fillStyle = g; x.fillRect(0, 0, cv.width, cv.height);
+  const t = new THREE.CanvasTexture(cv); t.mapping = THREE.EquirectangularReflectionMapping; t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const lookKey = () => (uses('background') && review.active ? look.said || look.wish || 'dark' : 'dark');
+function backdrop(cam) { // a parallel view has no horizon: one colour
+  const key = lookKey(); const kind = key === 'day' && !cam.isOrthographicCamera ? 'sky' : key;
+  if (kind === look.now) return;
+  look.now = kind;
+  if (!look.made.has(kind)) look.made.set(kind, kind === 'sky' ? skyPicture() : new THREE.Color(FLAT[key]));
+  scene.background = look.made.get(kind);
+  document.body.classList.toggle('gw-bright', key !== 'dark');
+}
+scene.background = new THREE.Color(FLAT.dark);
 
 // rig  = the point on the floor under the eye + the turn (yaw).
 // lift = VR only: raises or lowers the tracked space so the eye is eyeHeight
@@ -97,7 +126,7 @@ const rig = new THREE.Group();
 scene.add(rig);
 const lift = new THREE.Group();
 rig.add(lift);
-const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 500);
+const camera = new THREE.PerspectiveCamera(SPEC.fov, window.innerWidth / window.innerHeight, 0.05, 500);
 camera.position.set(0, SPEC.eyeHeight, 0);
 lift.add(camera);
 
@@ -133,7 +162,8 @@ let floorMeshes = [];      // opaque meshes: floors for raycasts and the floor i
 let floorIndex = null;     // grid of horizontal triangles (see buildFloorIndex)
 let modelKey = null;       // localStorage key for the saved start position
 let startPose = null;      // { x, y, z, yaw }: the eye's x/z, the floor's y, the view's yaw
-const state = { floorY: 0, floorStatus: null, simXr: false, toXr: false }; // toXr: VR was asked for and has not begun yet
+const state = { floorY: 0, floorStatus: null, simXr: false, toXr: false, eye: SPEC.eyeHeight, lens: null }; // toXr: VR was asked for and has not begun yet
+// eye, lens: on the desktop, the eye above the floor and { fov, aspect } of the scene that the walk started from (lens null: SPEC.fov)
 
 function showMessage(text, isError = false, ms = 4000) {
   ui.msg.textContent = text;
@@ -581,6 +611,26 @@ const review = createShapeReview({
   message: (t) => showMessage(t),
   xrActive: () => xrActive(),
   toXr: () => state.toXr,
+  // Background: what there is to choose, what is chosen, and what a file asks for when nobody chose.
+  looks: uses('background') ? LOOKS : null, look: lookKey,
+  setLook: (k) => { look.said = k; try { localStorage.setItem(LOOK_KEY, k); } catch { /* private mode */ } },
+  wishLook: (k) => { look.wish = Object.hasOwn(FLAT, k ?? '') ? k : null; },
+  usualEye: () => usualEye(),
+  // Find the start again, unless it was saved or given: other things are there now than when it was looked for.
+  restand: () => { if (switching && startPose && !['saved', 'url'].includes(startPose.auto)) standOn(switching); },
+  // The floor under an eye (world, m), or null: a storey's own floor before the top of a table on it.
+  footing: (eye) => {
+    if (!floorIndex) return null;
+    const [near, far] = SPEC.footing; const under = floorIndex.column(eye.x, eye.z).filter(([y, up]) => up && eye.y - y >= near && eye.y - y <= far).map(([y]) => y);
+    const known = under.filter((y) => floors.some((f) => f.height !== undefined && Math.abs(f.height - y) < 0.35)); const list = known.length ? known : under;
+    return list.length ? list.reduce((a, b) => (Math.abs(eye.y - b - SPEC.eyeHeight) < Math.abs(eye.y - a - SPEC.eyeHeight) ? b : a)) : null;
+  },
+  // Walk on from there: p = { x, y (the floor), z, eye (above it), yaw, pitch, fov, aspect }.
+  walkFrom: (p) => {
+    applyPose(p); state.eye = p.y + p.eye - state.floorY; // the floor may be a little higher just there: the eye stays
+    state.lens = { fov: p.fov, aspect: p.aspect }; setLens();
+    camera.position.y = state.eye; camera.rotation.x = THREE.MathUtils.clamp(p.pitch, -1.4, 1.4);
+  },
   // labels: the floors to show together. The current one stays the base if it is among them.
   reload: (labels) => { const f = labels && !(current && labels.has(current.label)) ? floors.find((x) => labels.has(x.label)) : current || floors[0]; current = null; if (f) selectFloor(floors.indexOf(f)); },
   // What the panel offers for a plain glb.
@@ -704,6 +754,10 @@ function easeHeight(dt) {
   rig.position.y = Math.abs(d) < 1e-4 ? state.floorY : rig.position.y + d * (1 - Math.exp(-dt / SPEC.floorEase));
 }
 
+// On the desktop: the eye and the angle of view as they always are, or those of a scene (walkFrom).
+function setLens() { camera.fov = state.lens ? fovFor(state.lens, camera.aspect) : SPEC.fov; camera.updateProjectionMatrix(); }
+function usualEye() { state.eye = SPEC.eyeHeight; state.lens = null; camera.position.y = state.eye; setLens(); }
+
 // Stand at p: the eye over (p.x, p.z), looking towards p.yaw, on the floor p.y.
 function applyPose(p) {
   const xr = xrActive();
@@ -715,6 +769,7 @@ function applyPose(p) {
     xrs.calib = CALIB_FRAMES;
   } else {
     camera.rotation.set(0, 0, 0);
+    usualEye();
   }
   state.floorY = p.y;
   settleFloor();
@@ -1170,7 +1225,7 @@ function goTo(e) {
 window.addEventListener('resize', () => {
   if (renderer.xr.isPresenting) return;
   camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
+  setLens();
   renderer.setSize(window.innerWidth, window.innerHeight);
   review.resize();
 });
@@ -1388,7 +1443,7 @@ function beginXrView() {
 function endXrView() {
   const h = headWorld(new THREE.Vector3()); const yaw = viewYaw();
   lift.position.y = 0;
-  camera.position.set(0, SPEC.eyeHeight, 0); camera.rotation.set(0, 0, 0);
+  camera.position.set(0, SPEC.eyeHeight, 0); camera.rotation.set(0, 0, 0); usualEye();
   rig.rotation.set(0, yaw, 0);
   rig.position.x = h.x; rig.position.z = h.z;
   marker.visible = false; pointer.visible = false; panel.visible = false;
@@ -1537,6 +1592,7 @@ renderer.setAnimationLoop(() => {
   debug.floorStatus = state.floorStatus;
   review.step(dt, headWorld(_head));
   const cam = review.active ? review.camera() : camera;
+  backdrop(cam);
   review.before(cam);
   renderer.render(scene, cam);
   review.after(cam);
@@ -1547,6 +1603,8 @@ debug.looks = () => { const m = new Set(); model?.traverse((o) => { if (o.isMesh
 debug.memory = () => ({ ...renderer.info.memory, programs: renderer.info.programs.length });
 debug.pose = () => currentPose();
 debug.eyeHeight = () => lift.position.y + camera.position.y; // eye above the floor the rig stands on
+debug.look = () => ({ key: lookKey(), kind: look.now, wish: look.wish });
+debug.lens = () => ({ fov: camera.fov, pitch: camera.rotation.x, eye: state.eye });
 debug.eyeWorld = () => headWorld(new THREE.Vector3()).toArray();
 // Simulated VR frames for tests (WebXR cannot run headless). `step` takes the
 // head pose relative to the tracked space and controller inputs, and runs the
