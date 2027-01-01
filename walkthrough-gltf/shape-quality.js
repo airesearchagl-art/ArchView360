@@ -215,17 +215,19 @@ export function createQuality(host) {
   // A pane of glass is a solid: a face towards the eye and one behind it. With both drawn its colour counts twice, and
   // a pale green becomes a dark one. So the corners of such faces are marked, and a marked face is left out where it is
   // seen from behind. A triangle is one when whoever goes into it, near any of its corners or in its middle, comes out
-  // of a face of the same member after less than PANE. Single sheets and blocks are drawn from both sides.
+  // of a face of the same member after less than PANE. A flat face is marked as a whole or not at all, or it would show
+  // two colours. Single sheets and blocks are drawn from both sides.
   const searched = new WeakSet();      // geometries that were looked at
   function panes(o) {
     const g = o.geometry; if (searched.has(g)) return; searched.add(g); const idx = g.index; const pos = g.attributes.position; const total = (idx || pos).count; if (total / 3 > MIRROR.triangles) return; o.updateWorldMatrix(true, false);
     const at = (i) => (idx ? idx.getX(i) : i); const turned = o.matrixWorld.determinant() < 0 ? -1 : 1; const p = [0, 1, 2].map(() => new THREE.Vector3()); const u = new THREE.Vector3(); const v = new THREE.Vector3(); let mark = null; let left = PAIRS;
     const key = (n, sign) => [n.x, n.y, n.z].map((k) => Math.round(sign * k * 100) + 0).join();
     for (const [, start, count] of o.userData.ranges || [[0, 0, total]]) {
-      const ways = new Map(); // which way a face looks -> its triangles, in m
+      const ways = new Map(); const edges = new Map(); // which way a face looks -> its triangles, in m; an edge -> the triangles at it
       for (let i = start; i + 2 < start + count; i += 3) {
         p.forEach((q, k) => q.fromBufferAttribute(pos, at(i + k)).applyMatrix4(o.matrixWorld)); const n = u.subVectors(p[1], p[0]).cross(v.subVectors(p[2], p[0])).clone(); if (!(n.length() > 0)) continue; n.normalize().multiplyScalar(turned);
-        const way = key(n, 1); if (!ways.has(way)) ways.set(way, { back: key(n, -1), list: [] }); ways.get(way).list.push({ i, n, p: p.map((q) => q.clone()), mid: p[0].clone().add(p[1]).add(p[2]).divideScalar(3) });
+        const way = key(n, 1); if (!ways.has(way)) ways.set(way, { back: key(n, -1), list: [] }); const t = { i, n, area: v.subVectors(p[1], p[0]).cross(u.subVectors(p[2], p[0])).length(), p: p.map((q) => q.clone()), mid: p[0].clone().add(p[1]).add(p[2]).divideScalar(3), is: false, face: null }; ways.get(way).list.push(t);
+        const ends = p.map((q) => q.toArray().map((x) => Math.round(x * 1e4)).join()); for (const k of [0, 1, 2]) { const e = [ends[k], ends[(k + 1) % 3]].sort().join('|'); if (!edges.has(e)) edges.set(e, []); edges.get(e).push(t); t.edges = (t.edges || []).concat(e); }
       }
       for (const { back, list } of ways.values()) {
         const other = ways.get(back)?.list; if (!other) continue;
@@ -236,9 +238,13 @@ export function createQuality(host) {
           const near = []; for (let k = from; k < all.length && all[k].lo <= hi; k++) { left--; const q = all[k].q; const d = u.subVectors(t.mid, q.mid).dot(t.n); if (d > 0.0005 && d < PANE) near.push({ q, d }); }
           if (left < 0) return; if (!near.length) continue; near.sort((a, b) => a.d - b.d);
           const out = (x) => { const f = near.find(({ q }) => over(x, q, t.n)); return !!f && f.q.n.dot(t.n) < 0; };
-          if (!out(t.mid) || !t.p.every((q) => out(v.copy(q).lerp(t.mid, 0.1).clone()))) continue;
-          mark ||= new Uint8Array(pos.count); for (const k of [0, 1, 2]) mark[at(t.i + k)] = 1;
+          t.is = out(t.mid) && t.p.every((q) => out(v.copy(q).lerp(t.mid, 0.1).clone()));
         }
+      }
+      for (const { list } of ways.values()) for (const first of list) {
+        if (first.face) continue; const face = [first]; first.face = face; let all = 0; let ok = 0; // what lies in one plane and hangs together
+        for (const t of face) { all += t.area; if (t.is) ok += t.area; for (const e of t.edges) for (const q of edges.get(e)) if (!q.face && q.n.dot(first.n) > 0.9999 && Math.abs(u.subVectors(q.mid, first.mid).dot(first.n)) < 0.0005) { q.face = face; face.push(q); } }
+        if (ok < 0.98 * all) continue; mark ||= new Uint8Array(pos.count); for (const t of face) for (const k of [0, 1, 2]) mark[at(t.i + k)] = 1;
       }
     }
     if (mark) g.setAttribute('pane', new THREE.BufferAttribute(mark, 1));

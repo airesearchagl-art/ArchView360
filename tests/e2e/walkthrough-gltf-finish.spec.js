@@ -73,10 +73,18 @@ test('glass as a solid pane has its colour once, like a single sheet in the same
 });
 
 test('sheets of glass that are no panes stay, from both sides, also in one member with others', async ({ page }) => {
-  const errors = await open(page); const points = [[2450, 1500, 700], [2800, 1530, 700], [3350, 1505, 700], [3700, 1500, 700]]; // two sheets that look away from each other, a pane, a small sheet in its plane
+  const errors = await open(page); const points = [[2450, 1500, 700], [2800, 1530, 700], [3350, 1505, 700], [3675, 1500, 700]]; // two sheets that look away from each other, a pane, a small sheet in its plane
   for (const scene of ['ガラス', 'ガラスの裏']) for (const quality of ['標準', '高精細']) {
     const p = await look(page, scene, quality); const beside = p.of([3025, 1505, 700]);
     for (const at of points) expect(p.of(at)[0], `${scene} ${quality} ${at}: ${p.of(at)}, beside it ${beside}`).toBeLessThan(beside[0] - 8);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('glass round a corner has one colour all over a face', async ({ page }) => {
+  const errors = await open(page);
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, 'ガラス', quality); const list = [3815, 3870, 3925, 3980, 4015].map((x) => p.of([x, 1505, 700])[0]); expect(Math.max(...list), `${quality} ${list}`).toBeLessThan(p.of([3750, 1505, 700])[0] - 8); expect(Math.max(...list) - Math.min(...list), `${quality} ${list}`).toBeLessThanOrEqual(quality === '標準' ? 4 : 10);
   }
   expect(errors).toEqual([]);
 });
