@@ -20,7 +20,7 @@
 
 import * as THREE from 'three';
 import { cut, inFace, outlines } from './section-cap.js';
-import { drawScenes, fovFor, orbitOf, seenIn } from './shape-scenes.js';
+import { drawScenes, firstScene, fovFor, orbitOf, sameScene, seenIn } from './shape-scenes.js';
 import { NONE, createTags, folderKey, markKey, readTags, tagRows } from './shape-tags.js';
 import { createDoors, isLeaf } from './shape-doors.js';
 import { createShutters, isCurtain } from './shape-shutters.js';
@@ -130,6 +130,9 @@ export function createShapeReview(host) {
   const orbit = { target: new THREE.Vector3(), yaw: 0.7, pitch: 0.6, dist: 20, roll: 0, fov: FOV, flat: false, aspect: 0 };
   let at = 0;                        // which view decides what is visible: 0 as exported, n + 1 scene n
   let sceneNow = -1;                 // the scene button that is pressed, -1 for none
+  let lead = null;                   // the part of the floor one is on: at and sceneNow count in its list of scenes
+  let listed = [];                   // that list, kept while the next floor is loaded
+  let instead = null;                // { was, now }: names, when this floor does not have the scene that was pressed
   let posed = false;                 // the view was set by a scene: joining floors must not move it
   let loose = false;                 // the same, and its target is SketchUp's: anywhere on the line of sight
   const lights = new THREE.Group();
@@ -219,10 +222,20 @@ export function createShapeReview(host) {
   // Is a node (x: its extras) or a member there at all in this view, before the categories are asked?
   // Everything that shows, counts, finds, measures or cuts something asks here.
   // What belongs to an option that is not chosen is not there, whatever was said of a shutter in it.
-  const ruled = (x) => (compare.out(x, at) ? false : shutters.seen(x) ?? doors.seen(x, at, compare.there) ?? (compare.has(x) ? compare.there(x, at) : undefined));
+  const whose = new WeakMap();       // extras of a node, a member -> its part
+  // The same view in the numbers of another floor's file; one that it does not have: its first scene.
+  function viewOf(part, n = at) {
+    if (!n || !part || part === lead || !lead) return n;
+    const own = part.info.scenes || []; if (own === lead.info.scenes) return n;
+    part.views ||= new Map();
+    if (!part.views.has(n)) { const k = lead.info.scenes?.[n - 1] ? sameScene(lead.info.scenes, n - 1, own) : -1; part.views.set(n, (k >= 0 && own[k].shows ? k : firstScene(own, part.info.level)) + 1); }
+    return part.views.get(n);
+  }
+  const inOwn = (x) => seenIn(x, viewOf(whose.get(x)));
+  const ruled = (x) => (compare.out(x, at) ? false : shutters.seen(x) ?? doors.seen(x, at, (y) => (compare.has(y) ? compare.there(y, at) : inOwn(y))) ?? (compare.has(x) ? compare.there(x, at) : undefined));
   function seen(x) {
-    const nodes = held.get(x); if (!nodes) return ruled(x) ?? seenIn(x, at);
-    const say = nodes.map(ruled); return say.every((v) => v === undefined) ? seenIn(x, at) : nodes.some((d, i) => say[i] ?? seenIn(d, at));
+    const nodes = held.get(x); if (!nodes) return ruled(x) ?? inOwn(x);
+    const say = nodes.map(ruled); return say.every((v) => v === undefined) ? inOwn(x) : nodes.some((d, i) => say[i] ?? inOwn(d));
   }
   const drawn = (o) => seen(o.userData);
   // Doors are ours only while someone walks on the screen: not in a cut, not from outside, not in VR.
@@ -294,7 +307,8 @@ export function createShapeReview(host) {
   // ---- attach / detach
   function attach(info, root, label) {
     if (!on) { scene.add(lights, extra, caps); on = true; if ((quality?.now ?? 'light') === 'light') usual(); }
-    addPart(info, root, label);
+    addPart(info, root, label, true);
+    const turned = follow();
     let fitted = false;
     if (fresh) {
       walking = false; fit([1, 0.75, 1]); fresh = false; fitted = true;
@@ -302,7 +316,8 @@ export function createShapeReview(host) {
     }
     if (refit) { if (posed) place(); else { fit(); fitted = true; } refit = false; }
     const settled = compare.settle(at);
-    const own = settled || compare.told() || compare.loose;
+    const own = turned || settled || compare.told() || compare.loose || (parts.length > 1 && compare.items(at).length > 0); // floors together follow the one one is on
+    if (turned) quality?.regroup();
     if (own || shutters.told()) host.regrid(); // what was said by hand holds for the floors that are shown again
     if (own) host.restand(); // and so for where one starts on them
     host.wishLook(compare.background);
@@ -310,12 +325,32 @@ export function createShapeReview(host) {
     if (fitted && !posed) fit(); // again, now that the panel is there and its size is known
   }
 
-  function addPart(info, root, label = info.level) {
-    const part = { info, root, label, tags: readTags(info) }; parts.push(part); quality?.parts(parts); closeSpare(); cuts = [null, null, null]; extent = null;
+  // Another floor: its file may list other scenes, or the same in another order. The scene stays by its
+  // name; where there is none of that name, the floor's first one. What was chosen by hand stays, and so
+  // does a walk. -> what is visible must be looked at again (it was asked for with the old numbers)
+  function follow() {
+    const list = lead.info.scenes || []; const before = listed; listed = list; instead = null;
+    if (fresh) return false;
+    const was = at; const pressed = before[sceneNow]; const find = (n) => (before[n] ? sameScene(before, n, list) : -1);
+    if (at > 0) {
+      let n = find(at - 1); if (n < 0 || !list[n].shows) { n = firstScene(list, lead.info.level); instead = { was: before[at - 1]?.name, now: list[n]?.name ?? '元の表示' }; }
+      at = n + 1;
+    }
+    if (sceneNow >= 0) { const n = find(sceneNow); sceneNow = n >= 0 && !(instead && list[n].shows) ? n : at - 1; }
+    const s = list[sceneNow];
+    if (posed && !walking && s && JSON.stringify(s.camera) !== JSON.stringify(pressed?.camera)) { look(s); place(); } // the same place: as one has turned it
+    return at !== was || parts.some((p) => viewOf(p) !== at);
+  }
+
+  // main: the floor one is on, the last to come.
+  function addPart(info, root, label = info.level, main = false) {
+    const part = { info, root, label, tags: readTags(info) }; parts.push(part); if (main) lead = part;
+    root.traverse((o) => whose.set(o.userData, part)); for (const m of info.members) whose.set(m, part);
+    quality?.parts(parts); closeSpare(); cuts = [null, null, null]; extent = null;
     if (!info.standard) {
       if (uses('doors')) doors.add(part);
       if (uses('shutters')) shutters.add(part);
-      if (uses('compare')) compare.add(part);
+      if (uses('compare')) compare.add(part, main, (n) => viewOf(part, n));
       hold(root, info, (d) => doors.has(d) || shutters.has(d) || compare.has(d));
     }
     for (const m of info.members) { const u = part.tags.unit(m); if (u.reference) tags.startOff(u); }
@@ -344,7 +379,7 @@ export function createShapeReview(host) {
     clearTimeout(capTimer); closeSpare(); quality?.free(plain());
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
-    parts = []; selected = null; taps = []; materials.clear(); extent = null; doors.clear(); shutters.clear(); compare.clear(); held.clear();
+    parts = []; lead = null; selected = null; taps = []; materials.clear(); extent = null; doors.clear(); shutters.clear(); compare.clear(); held.clear();
     if (on) { scene.remove(lights, extra, caps); on = false; renderer.localClippingEnabled = false; }
     if (panel) panel.hidden = true;
     document.body.classList.remove('sr-on');
@@ -611,7 +646,7 @@ export function createShapeReview(host) {
   }
 
   // ---- the scenes of the SketchUp model
-  const scenes = () => (parts[0] && parts[0].info.scenes) || [];
+  const scenes = () => (lead || parts[0])?.info.scenes || [];
   // Floors that the pressed scene shows and that are not opened (on Quest the files are opened one at a time).
   function closedFloors() {
     const s = scenes()[sceneNow]; const have = new Set(host.floors().map((f) => f.label));
@@ -623,7 +658,7 @@ export function createShapeReview(host) {
     const s = scenes()[n];
     if (n >= 0 && !s) return;
     if (host.busy()) { host.message('読み込みが終わってから、もう一度押してください。'); return; }
-    sceneNow = n; walking = false;
+    sceneNow = n; walking = false; instead = null;
     apply(n);
     refresh();
     // The floors that the scene shows, all together: a scene is of the whole building.
@@ -648,11 +683,11 @@ export function createShapeReview(host) {
       host.regrid();
     }
     if (!s) { orbit.flat = false; fit([1, 0.75, 1]); } // as it opened
-    else {
-      const o = s.camera && orbitOf(s.camera, FOV);
-      if (o) { orbit.target.copy(o.target); delete o.target; Object.assign(orbit, o); loose = true; }
-      posed = true; place();
-    }
+    else { look(s); posed = true; place(); }
+  }
+  function look(s) {
+    const o = s.camera && orbitOf(s.camera, FOV);
+    if (o) { orbit.target.copy(o.target); delete o.target; Object.assign(orbit, o); loose = true; }
   }
 
   const touches = new Map();
@@ -971,6 +1006,7 @@ export function createShapeReview(host) {
       el('p', { className: 'sr-help', 'data-help': walking ? 'walk' : 'orbit' }, el('span', { className: 'gw-m' }, help[0][0]), el('span', { className: 'gw-t' }, help[1][0])),
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),
       ...(closed.length ? [el('p', { className: 'sr-warn', 'data-closed': closed.join(' ') }, `シーン「${scenes()[sceneNow].name}」に出る${closed.join('・')}は、まだ開いていません。ファイルを開いてから、シーンをもう一度押すと出ます。`)] : []),
+      ...(instead ? [el('p', { className: 'sr-warn', 'data-instead': '' }, `この階にはシーン「${instead.was}」がないので、「${instead.now}」を出しています。`)] : []),
       ...walkRow(), ...compareRows(),
       el('h2', {}, '選んだもの'), ...hiddenNote(), ...details(),
       el('h2', {}, '見る向き'),
@@ -1035,7 +1071,7 @@ export function createShapeReview(host) {
     get together() { return together; },
     single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; if (view.colours) { tint(false); refresh(); } doors.mode = 'auto'; shutters.forget(); compare.release(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
+    anew() { fresh = true; if (view.colours) { tint(false); refresh(); } doors.mode = 'auto'; shutters.forget(); compare.release(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; listed = []; instead = null; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize() { place(); quality?.resize(); },

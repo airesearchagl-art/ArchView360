@@ -16,6 +16,13 @@ const half = (deg) => Math.tan(THREE.MathUtils.degToRad(deg) / 2);
 
 export const seenIn = (o, at) => !Array.isArray(o.scenes) || o.scenes.includes(at);
 
+// Files of several floors may list their scenes in another order, or not the same ones: a scene is
+// known by its name, and the second of a name by being the second. Its number counts in its own file only.
+const nameOf = (list, n) => `${list.slice(0, n).filter((s) => s.name === list[n].name).length} ${list[n].name}`;
+export const sameScene = (from, n, to) => { const k = nameOf(from, n); return to.findIndex((_, i) => nameOf(to, i) === k); };
+// The scene of a floor that stands in for one that its file does not have: the first that shows the floor, -1 for none.
+export const firstScene = (list, level) => { const own = list.findIndex((s) => s.shows && s.levels.includes(level)); return own >= 0 ? own : list.findIndex((s) => s.shows); };
+
 // A SketchUp camera as an orbit: around the target, with a turn about the line of sight (roll).
 export function orbitOf(c, fov) {
   const target = toWorld(c.target); const back = toWorld(c.eye).sub(target); const up = toWorld(c.up);
