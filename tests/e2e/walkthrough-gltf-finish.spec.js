@@ -1,0 +1,90 @@
+// Shape review mode of the glTF walkthrough page: the details of a room that is drawn finer.
+// Fixture: tests/fixtures/make-finish-glb.mjs, a fictional room, made in memory.
+// Everything here is drawn by the processor, so a quarter of the points, and time enough.
+const { test, expect } = require('@playwright/test');
+
+let lib;
+test.beforeAll(async () => { lib = await import('../fixtures/make-finish-glb.mjs'); });
+test.setTimeout(120000);
+test.use({ deviceScaleFactor: 0.5, viewport: { width: 1000, height: 600 } });
+
+const settled = (page) => page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
+const button = (page, name) => page.locator('#sr').getByRole('button', { name, exact: true });
+const frames = (page, n = 4) => page.evaluate((k) => new Promise((done) => { const f = () => (k-- > 0 ? requestAnimationFrame(f) : done()); f(); }), n);
+async function open(page) {
+  const errors = []; page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto('/walkthrough-gltf.html'); await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  await page.evaluate(() => { window.__gw.review.slow.ms = 1e9; }); // never fast enough here
+  await page.setInputFiles('#gw-input', { name: 'finish_1F.glb', mimeType: 'model/gltf-binary', buffer: lib.finishGlb() }); await settled(page);
+  return errors;
+}
+// Look from a scene, and walk from there when asked to. -> the picture, and where a point (mm) is in it
+async function look(page, name, quality = null) {
+  await page.evaluate(() => window.__gw.review.set({ walking: false })); await page.locator('#gw-scenes').getByRole('button', { name, exact: true }).click(); await settled(page); await frames(page);
+  const { matrix, projection } = await page.evaluate(() => window.__gw.review.view());
+  if (quality) { await button(page, 'この視点から歩く').click(); await button(page, quality).click(); await frames(page, 6); }
+  const { PNG } = require('playwright-core/lib/utilsBundle'); const p = PNG.sync.read(await page.screenshot()); const k = p.width / 1000;
+  const to = (q) => { const w = [q[0] / 1000 - matrix[12], q[2] / 1000 - matrix[13], -q[1] / 1000 - matrix[14]]; const v = [0, 1, 2].map((c) => matrix[c * 4] * w[0] + matrix[c * 4 + 1] * w[1] + matrix[c * 4 + 2] * w[2]); return [((projection[0] * v[0] + projection[8] * v[2]) / -v[2] + 1) * 500 * k, (1 - (projection[5] * v[1] + projection[9] * v[2]) / -v[2]) * 300 * k]; };
+  const px = (x, y) => [0, 1, 2].map((c) => p.data[(Math.floor(y) * p.width + Math.floor(x)) * 4 + c]); const sum = (x, y) => px(x, y).reduce((s, v) => s + v, 0);
+  return { to, px, sum, of: (q) => px(...to(q)), bright: (q) => sum(...to(q)) };
+}
+
+test('a groove between two battens is darker than they are; the battens keep their colour', async ({ page }) => {
+  const errors = await open(page); const { first, pitch, wide, deep } = lib.BATTENS;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, '桟', quality); // straight on: the groove is open to the eye
+    for (const i of [7, 8, 9]) {
+      const y = first + i * pitch; const on = p.bright([deep, y + wide / 2, 1500]); const groove = p.bright([2, y + (wide + pitch) / 2, 1500]); const next = p.bright([deep, y + pitch + wide / 2, 1500]);
+      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next)).toBeLessThanOrEqual(6);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a corner under the ceiling is a little darker, not a dark band', async ({ page }) => {
+  const errors = await open(page);
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, '隅', quality); const open1 = p.bright([3000, 5400, 3000]); const near = [10, 20, 30, 45, 60, 90].map((d) => p.bright([3000, 6000 - d, 3000]) / open1);
+    expect(Math.min(...near), `${quality} ${near}`).toBeGreaterThan(0.68); expect(Math.min(...near), `${quality} ${near}`).toBeLessThan(0.95);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('the edge of a thin beam under a shaded ceiling is as light as its middle, all along', async ({ page }) => {
+  const errors = await open(page); const { x, y, z } = lib.BEAM;
+  const dark = (p) => { // across its lower face, many times along it: the darkest points, each against its middle
+    const list = []; for (let k = 0; k < 200; k++) { const at = x[0] + 700 + k * 6; const [a, b] = [p.to([at, y[0], z[0]]), p.to([at, y[1], z[0]])]; const mid = p.sum((a[0] + b[0]) / 2, (a[1] + b[1]) / 2); for (const t of [0.12, 0.88]) list.push(p.sum(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) / mid); }
+    return list.sort((p, q) => p - q)[10];
+  };
+  for (const quality of ['標準', '高精細']) { const p = await look(page, '梁', quality); const d = dark(p); expect(d, `${quality} ${d}`).toBeGreaterThan(0.96); }
+  expect(errors).toEqual([]);
+});
+
+test('glass as a solid pane has its colour once, like a single sheet; lit as in the file when drawn lightly', async ({ page }) => {
+  const errors = await open(page); const [sheet, pane, wall] = [[2600, 600, 1500], [3400, 600, 1500], [3000, 0, 1500]];
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, 'ガラス', quality); const [s, q, w] = [sheet, pane, wall].map(p.of);
+    s.forEach((v, c) => expect(Math.abs(v - q[c]), `${quality} ${s} ${q}`).toBeLessThanOrEqual(quality === '標準' ? 2 : 12)); expect(q[0], `${q} ${w}`).toBeLessThan(w[0] - 15); // still glass
+    expect((await page.evaluate(() => window.__gw.review.quality())).panes).toBe(1);
+  }
+  const p = await look(page, 'ガラス'); expect(p.of(pane)[0]).toBeLessThan(p.of(sheet)[0]); // the light way draws both faces, as before
+  expect(errors).toEqual([]);
+});
+
+test('a picture of thin lines is an even grey from afar, also when its writer asked for no smaller copies', async ({ page }) => {
+  const errors = await open(page);
+  for (const quality of [null, '標準']) {
+    const p = await look(page, '絵', quality); const [x, y] = p.to([3000, 6000, 1500]); const list = []; for (let i = -40; i < 40; i++) list.push(p.sum(x + i, y) / 3);
+    expect(Math.max(...list) - Math.min(...list), `${quality} ${list}`).toBeLessThan(20);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('高精細: what the glass needs is put together before any glass is looked at, not at the first step towards it', async ({ page }) => {
+  await page.addInitScript(() => { window.__linked = 0; const link = WebGL2RenderingContext.prototype.linkProgram; WebGL2RenderingContext.prototype.linkProgram = function (p) { window.__linked++; return link.call(this, p); }; });
+  const errors = await open(page); await look(page, '桟', '高精細'); await frames(page, 10); const q = () => page.evaluate(() => window.__gw.review.quality()); expect((await q()).glass).toBe(null);
+  const before = await page.evaluate(() => window.__linked); 
+  for (let i = 0; i < 12 && !(await q()).glass; i++) { await page.mouse.move(600, 400); await page.mouse.down(); await page.mouse.move(400, 400, { steps: 2 }); await page.mouse.up(); await frames(page, 12); } // turns round to it
+  await expect.poll(async () => (await q()).glass?.clear ?? 0, { timeout: 30000 }).toBe(1);
+  expect(await page.evaluate(() => window.__linked) - before).toBeLessThanOrEqual(1); expect(errors).toEqual([]); // the small count of which glass it is
+});
