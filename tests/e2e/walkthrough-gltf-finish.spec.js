@@ -35,8 +35,66 @@ test('a groove between two battens is darker than they are; the battens keep the
     const p = await look(page, '桟', quality); // straight on: the groove is open to the eye
     for (const i of [7, 8, 9]) {
       const y = first + i * pitch; const on = p.bright([deep, y + wide / 2, 1500]); const groove = p.bright([2, y + (wide + pitch) / 2, 1500]); const next = p.bright([deep, y + pitch + wide / 2, 1500]);
-      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next)).toBeLessThanOrEqual(6);
+      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next), `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThanOrEqual(9); // of 765: at this small size the shade of a groove spreads a little over them
     }
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a broad and deep groove is clearly darker than its battens from 2, 4 and 5 m', async ({ page }) => {
+  const errors = await open(page); const { first, pitch, wide, deep } = lib.BROAD;
+  for (const quality of ['標準', '高精細']) for (const [scene, most] of [['広い桟を近くから', 0.85], ['広い桟', quality === '標準' ? 0.92 : 0.85], ['広い桟を遠くから', 0.93]]) {
+    if (quality === '標準' && most === 0.93) continue; // at this size a groove is one point of its shades from there
+    const p = await look(page, scene, quality);
+    const list = [1, 2, 3].map((i) => { const y = first + i * pitch; return p.bright([5998, y + (wide + pitch) / 2, 1500]) / p.bright([6000 - deep, y + wide / 2, 1500]); });
+    if (most === 0.85 && scene === '広い桟を近くから') { // down to where the groove leaves the picture it is as dark as in the middle
+      const y = first + 2 * pitch + (wide + pitch) / 2; const [, bottom] = p.to([5998, y, 0]); const along = []; for (let z = 1500; p.to([5998, y, z])[1] < 299 && z > 0; z -= 20) along.push(p.bright([5998, y, z]));
+      expect(bottom).toBeGreaterThan(300); const middle = along.slice(0, 20).reduce((a, v) => a + v / 20, 0);
+      expect(Math.min(...along) / middle, `${quality} ${along}`).toBeGreaterThan(0.9); expect(Math.max(...along) / middle, `${quality} ${along}`).toBeLessThan(1.1);
+    }
+    expect(Math.max(...list), `${quality} ${scene} ${list}`).toBeLessThan(most); expect(Math.min(...list), `${quality} ${scene} ${list}`).toBeGreaterThan(0.4);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('between pictures that hang side by side the wall is softly shaded, with no line in the middle', async ({ page }) => {
+  const errors = await open(page); const { y, z, side, gap } = lib.PICTURES;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, '額', quality); const open1 = p.bright([6000, y - 250, z + side]);
+    for (const at of [(a) => [6000, y + side + a, z + side / 2], (a) => [6000, y + side / 2, z + side + a]]) {
+      const [l, c, r] = [[18, 22, 26], [36, 40, 44], [54, 58, 62]].map((q) => q.reduce((m, a) => m + p.bright(at(a)) / open1 / 3, 0));
+      expect(c, `${quality} ${l} ${c} ${r}`).toBeGreaterThan(0.85); expect((l + r) / 2 - c, `${quality} ${l} ${c} ${r}`).toBeLessThan(0.05);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
+test('where the joints of a wall of panels cross there is no ring and no star', async ({ page }) => {
+  const errors = await open(page); const { y, z, side, gap, deep } = lib.PANELS; const mid = side + gap / 2;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, 'パネル', quality); const face = p.bright([deep, y + side / 2, z + side / 2]);
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { // from the crossing outwards, in the middle of a joint: it only gets darker, for the crossing is more open
+      const line = [...Array(30)].map((_, i) => p.bright([0, y + mid + a * i * 10, z + mid + b * i * 10]) / face); let least = 1e9; const rise = line.map((v) => { least = Math.min(least, v); return v - least; });
+      expect(line[29], `${quality} ${line}`).toBeLessThan(0.75); expect(Math.max(...rise), `${quality} ${line}`).toBeLessThan(0.04);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a wall behind rods is at most softly shaded; a hollow in a wall and the corners of a frame are no grooves', async ({ page }) => {
+  const errors = await open(page); const { y, radius, half } = lib.NICHE;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, 'へこみ', quality); const open1 = p.bright([6000, 2800, 1500]);
+    for (const rods of lib.RODS) { // where none of them hides the wall
+      const spans = [...Array(rods.count)].flatMap((_, i) => [rods.off, rods.off + rods.wide].flatMap((d) => [0, rods.wide].map((w) => p.to([6000 - d, rods.first + i * rods.pitch + w, 1500])[0]))).reduce((l, x, i) => (i % 4 ? l[l.length - 1].push(x) : l.push([x]), l), []).map((l) => [Math.min(...l), Math.max(...l)]);
+      const behind = []; for (let at = rods.first; at < rods.first + rods.count * rods.pitch; at += 4) { const [x] = p.to([6000, at, 1500]); if (!spans.some(([a, b]) => x > a - 1 && x < b + 1)) behind.push(p.bright([6000, at, 1500]) / open1); }
+      expect(behind.length).toBeGreaterThan(3); expect(Math.min(...behind), `${quality} ${rods.off} ${behind}`).toBeGreaterThan(rods.wide < 20 ? 0.93 : 0.75);
+    }
+    const [f0, f1] = lib.FRAME.y.map((v, i) => v + (i ? -1 : 1) * lib.FRAME.wide), [g0, g1] = lib.FRAME.z.map((v, i) => v + (i ? -1 : 1) * lib.FRAME.wide); const middle = p.bright([6000, (f0 + f1) / 2, (g0 + g1) / 2]);
+    const corners = [30, 40, 50].flatMap((d) => [[f0 + d, g0 + d], [f1 - d, g0 + d], [f0 + d, g1 - d], [f1 - d, g1 - d]]).map(([a, b]) => p.bright([6000, a, b]) / middle);
+    expect(Math.min(...corners), `${quality} ${corners}`).toBeGreaterThan(0.85);
+    const hollow = []; for (let a = -half * 0.8; a <= half * 0.8; a += 2) hollow.push(p.bright([5998 - radius * (1 - Math.cos(a * Math.PI / 180)), y + radius * Math.sin(a * Math.PI / 180), 1500]));
+    expect(Math.min(...hollow) / Math.max(...hollow), `${quality} ${hollow}`).toBeGreaterThan(0.95);
   }
   expect(errors).toEqual([]);
 });

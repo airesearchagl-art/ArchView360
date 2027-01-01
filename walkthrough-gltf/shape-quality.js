@@ -17,10 +17,12 @@
 // (no memory for a picture, a shader, a lost graphics card, too slow) ends in `light`, once said.
 //
 // Shades: the depth of what is solid and the way it faces, drawn first, tell where a point is hemmed in
-// (scalable ambient obscurance, McGuire et al. 2012), twice: widely and faintly for the room, narrowly for grooves and
-// joints. Each point of a face takes the shade of its own depth, so none leaks over an edge. Drawn new whenever the
-// eye or a door moves, so a door leaves no shade behind. They take from the light of the room only: what shines, and
-// glass, stay as they are.
+// (scalable ambient obscurance, McGuire et al. 2012), twice: widely and faintly for the room, narrowly for thin grooves
+// and joints. Grooves of any other width, up to a hand, take a shade by how much stands close round them on the average
+// of twelve ways, walls and furniture left out. A rim round the picture is looked at as well, or the shades would end
+// before its edge. Each point of a face takes the shade of its own depth, so none leaks over an edge. Drawn new whenever
+// the eye or a door moves, so a door leaves no shade behind. They take from the light of the room only: what shines,
+// and glass, stay as they are.
 //
 // Shadow: one light from straight above, seen by nothing higher than a door, so that walls, beams and
 // ceilings throw none. It is drawn when something comes, goes or moves, or the eye gets far, not per picture.
@@ -33,11 +35,12 @@ const nameOf = (m) => MODES.find(([k]) => k === m)[1];
 const KEY = 'gw-quality';             // what was chosen on this device
 
 const SPEC = {
-  standard: { scale: 0.5, pixels: 1.3e6, samples: 12, shadow: 1024 }, // of the shades: their size against the picture, and at most; px of the shadow
-  high: { scale: 1, pixels: 4.2e6, samples: 24, shadow: 1024 },
+  standard: { scale: 0.5, pixels: 1.3e6, samples: 12, steps: 12, shadow: 1024 }, // of the shades: their size against the picture, and at most; looks round a point, and steps each of twelve ways for the grooves; px of the shadow
+  high: { scale: 1, pixels: 4.2e6, samples: 24, steps: 8, shadow: 1024 },
 };
 const COARSE = 2.6e6;                 // pixels of the picture itself: only when `standard` is too slow at its full size
-const SHADE = { radius: 0.45, full: 0.35, deep: 0.45, near: 0.045, nearFrom: 0.06, nearFull: 0.24, nearDeep: 0.5, reach: 30 }; // m; hemmed in so much (0 to 1) -> so dark; the same for grooves and joints, which are more hemmed in than a corner; m
+const SHADE = { radius: 0.45, full: 0.35, deep: 0.45, near: 0.045, nearFrom: 0.06, nearFull: 0.24, nearDeep: 0.5, groove: 0.2, close: 0.1, steep: 0.14, out: 0.045, grooveFrom: 0.15, grooveFull: 0.45, grooveDeep: 0.65, side: 1.4, reach: 30 }; // m; hemmed in so much (0 to 1) -> so dark; the same for thin grooves and joints, which are more hemmed in than a corner; broad grooves: m looked at, and m from a side to the other one and to its mouth; what stands or falls away less steeply is nothing (sine); m that something stands out and counts in full; hemmed in so much -> so dark; how much a side counts against the bottom; m
+const RIM = 0.06;                    // of the height: so much round the picture is looked at as well, for the shades near its edge
 const ROOM = { env: 0.25, metal: 2.4, sky: 1.05, ground: 2.14, top: 0.65 }; // the gloss, how much more of it on metal (that has no colour but what it mirrors), the light all round: from above, from below against that, and the one that throws the shadow
 const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m up or down; ms between two while something moves
 const UNDER = '0.3';                 // of the light all round that is gone in the shadow
@@ -65,7 +68,7 @@ const DEPTH = `
 const NEARNESS = 'vec2 write(float z) { float k = clamp(z / REACH, 0.0, 1.0) * 255.0; return vec2(floor(k) / 255.0, fract(k)); } float read(vec2 k) { return (floor(k.x * 255.0 + 0.5) + k.y) / 255.0 * REACH; }';
 const SHADES = `${DEPTH}
   ${NEARNESS}
-  uniform sampler2D facing; uniform vec2 px, open; uniform float scale;
+  uniform sampler2D facing; uniform vec2 px, open; uniform vec3 above, aside; uniform float scale;
   vec3 place(vec2 p, float z) { return vec3((p * 2.0 - 1.0) * open * z, -z); }
   // How much stands in front of the point c, that faces n, within R m (r points of the picture). Every look goes to the
   // middle of a point, where the depth was written: so next to nothing has to be forgiven (slack) and a groove counts.
@@ -80,6 +83,42 @@ const SHADES = `${DEPTH}
     }
     return sum / (0.457 * pow(R, 6.0) * float(looks)); // 0: open all round, 1: closed; where two walls meet about 0.3
   }
+  vec2 seen(vec3 a) { return (floor((a.xy / (open * -a.z) * 0.5 + 0.5) / px) + 0.5) * px; }
+  bool outside(vec2 p) { return p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0; }
+  // How steeply things stand off the face (c, n) along e, within GROOVE m (x), how steeply the face falls away there,
+  // within CLOSE m (y), and how much this way counts (z): not at all where something tall stands, a wall, a ceiling or
+  // furniture. What stands out like a pipe or a rail counts less, for light comes in behind it. What only a few steps
+  // meet is a thin bar: now met, now missed, it would leave grain on the wall behind.
+  vec3 stands(vec3 c, vec3 n, vec3 e, float shift, float slack) {
+    vec2 steep = vec2(0.0); float hits = 0.0, most = 0.0;
+    for (int i = 0; i < GROOVE_STEPS; i++) {
+      float k = (float(i) + shift) / float(GROOVE_STEPS); float r = GROOVE * k * sqrt(k); vec3 a = c + e * r; vec2 p = seen(a); if (a.z > -0.01 || outside(p)) break;
+      vec3 v = place(p, away(p)) - c; float up = dot(v, n); if (abs(up) <= slack || up > GROOVE) continue;
+      vec2 d = vec2(r * r + up * up, dot(v, v)); // what stands there is as high at that step; where it falls away, the edge is nearer than the step
+      steep = max(steep, max(1.0 - d / vec2(GROOVE * GROOVE, CLOSE * CLOSE), 0.0) * vec2(up - slack, -up - slack) * inversesqrt(d)); most = max(most, up); if (up > 0.0) hits += 1.0;
+    }
+    return vec3(max(steep - STEEP, 0.0) * vec2(smoothstep(0.08, 0.4, hits / float(GROOVE_STEPS)) * (1.0 - smoothstep(OUT, GROOVE, most)), 1.0), 1.0 - smoothstep(OUT * 3.0, GROOVE, most));
+  }
+  float faced(vec3 c, vec3 n, float shift, float slack) { // how close by something stands opposite the face; 0: nothing
+    for (int i = 0; i < 4; i++) {
+      float k = (float(i) + shift) * 0.25; vec3 a = c + n * (CLOSE * k); vec2 p = seen(a); if (a.z > -0.01 || outside(p)) break;
+      float d = -a.z - away(p); if (d > 2.0 * slack && d < GROOVE) return 1.0 - k;
+    }
+    return 0.0;
+  }
+  // How much a point is hemmed in by what stands close by and is low, on the average of twelve ways: a little in the
+  // corner of a frame, much in a groove, evenly all along it. Or, on a side of a groove: the other side stands opposite,
+  // and the face soon falls away, at the mouth.
+  float groove(vec3 c, vec3 n, float shift, float slack) {
+    vec3 t = cross(n, above); t = normalize(dot(t, t) > 0.05 ? t : cross(n, aside)); vec3 u = cross(n, t); // fixed to the building, or it would shimmer when the eye turns
+    float opposite = faced(c, n, shift, slack) * smoothstep(0.1, 0.3, dot(n, -normalize(c))); // a side seen from almost beside it is thinner than a point: no dots
+    float sum = 0.0, all = 0.0, falls = 0.0;
+    for (int i = 0; i < 12; i++) {
+      float q = 2.6179939 * float(i) + 0.2617994; vec3 a = stands(c, n, t * cos(q) + u * sin(q), fract(shift + 0.618 * float(i)), slack);
+      sum += a.x; all += a.z; falls = max(falls, a.y); if (i == 5 && sum + opposite <= 0.0) return 0.0;
+    }
+    return max(smoothstep(GROOVE_FROM, GROOVE_FULL, sum / max(all, 4.0)), min(SIDE * opposite * falls, 1.0));
+  }
   void main() {
     float z = away(at); gl_FragColor = vec4(1.0, 1.0, write(z));
     float r = RADIUS * scale / z; if (z > REACH || r < 2.0) return;
@@ -93,8 +132,11 @@ const SHADES = `${DEPTH}
     }
     n = normalize(n);
     float turn = 6.2831853 * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-    float wide = DEEP * smoothstep(0.0, FULL, hemmed(c, n, RADIUS, min(r, 160.0), SAMPLES, 7.0, turn, 0.002 + 0.001 * z));
+    float h = hemmed(c, n, RADIUS, min(r, 160.0), SAMPLES, 7.0, turn, 0.002 + 0.001 * z); float wide = DEEP * smoothstep(0.0, FULL, h);
     float q = NEAR * scale / z; float fine = q < 1.5 ? 0.0 : NEAR_DEEP * smoothstep(1.5, 4.0, q) * smoothstep(NEAR_FROM, NEAR_FULL, hemmed(c, n, NEAR, min(q, 60.0), NEAR_SAMPLES, 5.0, turn, 0.0005 + 0.0003 * z));
+    float g = GROOVE * scale / z; if (g >= 2.0 && h > 0.004) { // nothing in front of it: no groove
+      float slack = 0.001 + 0.0005 * z;
+      fine = max(fine, GROOVE_DEEP * smoothstep(2.0, 6.0, g) * groove(c, n, turn / 6.2831853, slack)); }
     vec2 shade = 1.0 - vec2(wide, fine);
     gl_FragColor.xy = mix(shade, vec2(1.0), smoothstep(REACH * 0.6, REACH, z));
   }`;
@@ -112,10 +154,10 @@ const SOFTEN = `${NEARNESS}
 // picture, the shade there may belong to the other side: then the nearest one at this depth is taken (none: no shade).
 // Without it every beam and pipe in front of a shaded ceiling has a ragged rim, whatever smooths the edges themselves.
 const SHADED = `${NEARNESS.replaceAll('REACH', SHADE.reach.toFixed(1))}
-  uniform sampler2D shades; uniform vec2 shadesPx; uniform float shaded;
+  uniform sampler2D shades; uniform vec3 shadesPx; uniform float shaded;
   float shadeAt(float z) {
     float slack = 0.01 + 0.006 * z + 1.5 * fwidth(z); if (z > ${SHADE.reach.toFixed(1)}) return 1.0;
-    ivec2 most = textureSize(shades, 0) - 1; vec2 p = gl_FragCoord.xy * shadesPx * vec2(most + 1) - 0.5; ivec2 o = ivec2(floor(p + 0.01)); vec2 f = clamp(p - vec2(o), 0.0, 1.0);
+    ivec2 most = textureSize(shades, 0) - 1; vec2 p = gl_FragCoord.xy * shadesPx.xy + shadesPx.z - 0.5; ivec2 o = ivec2(floor(p + 0.01)); vec2 f = clamp(p - vec2(o), 0.0, 1.0);
     float sum = 0.0, all = 0.0;
     for (int i = 0; i < 4; i++) {
       ivec2 k = ivec2(i & 1, i >> 1); float w = (k.x == 1 ? f.x : 1.0 - f.x) * (k.y == 1 ? f.y : 1.0 - f.y); if (w < 0.02) continue;
@@ -143,8 +185,8 @@ const MIRRORED = `
     gl_FragColor = linearToOutputTexel(vec4(c, 1.0)); gl_FragColor.a = show * min(0.1 + 0.9 * f, 0.5);
   }`;
 // What shines, by itself, where nothing solid is in front of it; then spread, twice, the second time wider.
-const SHINES = `uniform sampler2D depth, map; uniform vec2 range, px; uniform vec3 color; uniform bool pictured; varying float z; varying vec2 st;
-  void main() { float d = texture2D(depth, gl_FragCoord.xy * px).x; float s = range.x * range.y / (range.y - (range.y - range.x) * d); if (z > s + 0.03 + 0.01 * z) discard;
+const SHINES = `uniform sampler2D depth, map; uniform vec2 range, px, inner; uniform vec3 color; uniform bool pictured; varying float z; varying vec2 st;
+  void main() { float d = texture2D(depth, (gl_FragCoord.xy * px - 0.5) * inner + 0.5).x; float s = range.x * range.y / (range.y - (range.y - range.x) * d); if (z > s + 0.03 + 0.01 * z) discard;
     gl_FragColor = vec4(min(color * (pictured ? texture2D(map, st).rgb : vec3(1.0)), vec3(1.0)), 1.0); }`;
 const SPREAD = `uniform sampler2D from; uniform vec2 px; varying vec2 at;
   void main() { vec4 s = vec4(0.0); float all = 0.0; for (int i = -6; i <= 6; i++) { float w = exp(-float(i * i) / 12.0); s += w * texture2D(from, at + float(i) * px); all += w; } gl_FragColor = s / all; }`;
@@ -252,7 +294,7 @@ export function createQuality(host) {
   // Is x, seen along n, over this triangle?
   function over(x, { p }, n) { const e = new THREE.Vector3(); const f = new THREE.Vector3(); let plus = false; let minus = false; for (let k = 0; k < 3; k++) { const s = e.subVectors(p[(k + 1) % 3], p[k]).cross(f.subVectors(x, p[k])).dot(n); if (s > 1e-9) plus = true; if (s < -1e-9) minus = true; } return !(plus && minus); }
   // The shades take from the light all round, not from what shines; and what is too bright is eased.
-  const shade = { shades: { value: null }, shadesPx: { value: new THREE.Vector2() }, shaded: { value: 0 } };
+  const shade = { shades: { value: null }, shadesPx: { value: new THREE.Vector3() }, shaded: { value: 0 } };
   function lit(s) {
     roundly(s); Object.assign(s.uniforms, shade);
     s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_fragment>', '#ifdef PANE\nbool behind = !gl_FrontFacing;\n#ifdef FLIP_SIDED\nbehind = !behind;\n#endif\nif (vPane > 0.99 && behind) discard;\n#endif\n#include <clipping_planes_fragment>')
@@ -341,7 +383,7 @@ export function createQuality(host) {
   function shaders(spec) {
     if (kit.spec === spec) return; kit.spec = spec; for (const k of ['shades', 'soften']) kit[k]?.dispose();
     const range = new THREE.Vector2(); const fixed = (v) => v.toFixed(4);
-    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), FULL: fixed(SHADE.full), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, NEAR: fixed(SHADE.near), NEAR_FROM: fixed(SHADE.nearFrom), NEAR_FULL: fixed(SHADE.nearFull), NEAR_DEEP: fixed(SHADE.nearDeep), NEAR_SAMPLES: Math.round(spec.samples * 0.7) } });
+    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), above: new THREE.Vector3(0, 1, 0), aside: new THREE.Vector3(1, 0, 0), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), FULL: fixed(SHADE.full), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, GROOVE: fixed(SHADE.groove), CLOSE: fixed(SHADE.close), STEEP: fixed(SHADE.steep), OUT: fixed(SHADE.out), GROOVE_FROM: fixed(SHADE.grooveFrom), GROOVE_FULL: fixed(SHADE.grooveFull), GROOVE_DEEP: fixed(SHADE.grooveDeep), SIDE: fixed(SHADE.side), GROOVE_STEPS: spec.steps, NEAR: fixed(SHADE.near), NEAR_FROM: fixed(SHADE.nearFrom), NEAR_FULL: fixed(SHADE.nearFull), NEAR_DEEP: fixed(SHADE.nearDeep), NEAR_SAMPLES: Math.round(spec.samples * 0.7) } });
     kit.soften = quad(SOFTEN, { shades: null, px: new THREE.Vector2() }, { defines: { REACH: fixed(SHADE.reach) } });
   }
   function fit() { // the size of the canvas and of what is drawn beside it
@@ -349,10 +391,12 @@ export function createQuality(host) {
     ratio ??= renderer.getPixelRatio();
     const want = coarse ? Math.min(ratio, Math.sqrt(COARSE / Math.max(1, w * h))) : ratio; if (Math.abs(renderer.getPixelRatio() - want) > 1e-3) renderer.setPixelRatio(want);
     renderer.getDrawingBufferSize(size); const k = Math.min(spec.scale, Math.sqrt(spec.pixels / (size.x * size.y))); const W = Math.max(1, Math.round(size.x * k)); const H = Math.max(1, Math.round(size.y * k));
-    if (kit.targets.depth?.width === W && kit.targets.depth.height === H) return;
+    const rim = Math.ceil(H * RIM); const wide = W + 2 * rim; const high = H + 2 * rim;
+    if (kit.targets.depth?.width === wide && kit.targets.depth.height === high) return;
     for (const t of ['depth', 'a', 'b']) { kit.targets[t]?.depthTexture?.dispose(); kit.targets[t]?.dispose(); delete kit.targets[t]; }
-    kit.targets.depth = target(W, H, { depthBuffer: true, depthTexture: new THREE.DepthTexture(W, H, THREE.UnsignedIntType), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    const points = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }; kit.targets.a = target(W, H, points); kit.targets.b = target(W, H, points); stale = true;
+    kit.rim = rim; kit.inner = [W / wide, H / high];
+    kit.targets.depth = target(wide, high, { depthBuffer: true, depthTexture: new THREE.DepthTexture(wide, high, THREE.UnsignedIntType), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+    const points = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }; kit.targets.a = target(wide, high, points); kit.targets.b = target(wide, high, points); stale = true;
   }
 
   // Draws something beside the picture and puts back whatever it had to touch, also when it fails.
@@ -369,9 +413,10 @@ export function createQuality(host) {
     const e = kit.eye; e.projectionMatrix.copy(cam.projectionMatrix); e.projectionMatrixInverse.copy(cam.projectionMatrixInverse); e.matrixWorld.copy(cam.matrixWorld); e.matrixWorldInverse.copy(cam.matrixWorld).invert(); e.near = cam.near; e.far = cam.far; e.layers.set(layer); return e;
   }
   function drawShades(cam) {
-    const { depth, a, b } = kit.targets; const W = depth.width; const H = depth.height; const P = cam.projectionMatrix.elements;
-    scene.overrideMaterial = kit.facing; scene.background = null; draw(scene, eyeOf(cam, SOLID), depth); scene.overrideMaterial = null;
-    const s = kit.shades.uniforms; s.facing.value = depth.texture; s.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.scale.value = H * P[5] / 2;
+    const { depth, a, b } = kit.targets; const W = depth.width; const H = depth.height; const e = eyeOf(cam, SOLID); const P = e.projectionMatrix.elements;
+    for (let i = 0; i < 16; i += 4) { P[i] *= kit.inner[0]; P[i + 1] *= kit.inner[1]; } e.projectionMatrixInverse.copy(e.projectionMatrix).invert(); // the picture and a rim round it, point on point
+    scene.overrideMaterial = kit.facing; scene.background = null; draw(scene, e, depth); scene.overrideMaterial = null;
+    const s = kit.shades.uniforms; s.facing.value = depth.texture; s.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.above.value.fromArray(cam.matrixWorldInverse.elements, 4); s.aside.value.fromArray(cam.matrixWorldInverse.elements); s.scale.value = H * P[5] / 2;
     cover(kit.shades, a);
     const u = kit.soften.uniforms; u.shades.value = a.texture; u.px.value.set(1 / W, 0); cover(kit.soften, b); u.shades.value = b.texture; u.px.value.set(0, 1 / H); cover(kit.soften, a);
   }
@@ -382,7 +427,7 @@ export function createQuality(host) {
     for (const o of meshes()) {
       if (!o.isMesh || Array.isArray(o.material)) continue; const f = o.material; const e = f.emissive; if (!e || Math.max(e.r, e.g, e.b) * f.emissiveIntensity < GLOW.least) continue;
       if (!by.has(f)) by.set(f, new THREE.ShaderMaterial({ side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
-        uniforms: { depth: { value: null }, range: { value: new THREE.Vector2() }, px: { value: new THREE.Vector2() }, color: { value: e.clone().multiplyScalar(f.emissiveIntensity) }, map: { value: f.emissiveMap }, turn: { value: f.emissiveMap ? (f.emissiveMap.updateMatrix(), f.emissiveMap.matrix) : new THREE.Matrix3() }, pictured: { value: !!f.emissiveMap } },
+        uniforms: { depth: { value: null }, range: { value: new THREE.Vector2() }, px: { value: new THREE.Vector2() }, inner: { value: new THREE.Vector2() }, color: { value: e.clone().multiplyScalar(f.emissiveIntensity) }, map: { value: f.emissiveMap }, turn: { value: f.emissiveMap ? (f.emissiveMap.updateMatrix(), f.emissiveMap.matrix) : new THREE.Matrix3() }, pictured: { value: !!f.emissiveMap } },
         vertexShader: `uniform mat3 turn; ${f.emissiveMap?.channel === 1 ? 'attribute vec2 uv1; ' : ''}varying float z; varying vec2 st; void main() { st = (turn * vec3(${f.emissiveMap?.channel === 1 ? 'uv1' : 'uv'}, 1.0)).xy; vec4 p = modelViewMatrix * vec4(position, 1.0); z = -p.z; gl_Position = projectionMatrix * p; }`, fragmentShader: SHINES }));
       const m = new THREE.Mesh(o.geometry, by.get(f)); m.matrixAutoUpdate = false; m.userData.of = o; stage.add(m);
     }
@@ -395,7 +440,7 @@ export function createQuality(host) {
       for (const m of stage.children) { m.visible = visible(m.userData.of); if (m.visible) { any = true; m.matrix.copy(m.userData.of.matrixWorld); m.matrixWorldNeedsUpdate = true; } }
       kit.lamps.any = any; if (!any) return;
       if (T.near?.width !== W || T.near.height !== H) { for (const k of ['near', 'near2', 'wide', 'wide2']) { T[k]?.dispose(); delete T[k]; } const o = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? THREE.HalfFloatType : THREE.UnsignedByteType }; T.near = target(W, H, o); T.near2 = target(W, H, o); T.wide = target(Math.max(2, W >> 2), Math.max(2, H >> 2), o); T.wide2 = target(Math.max(2, W >> 2), Math.max(2, H >> 2), o); }
-      for (const m of mats) { const u = m.uniforms; u.depth.value = T.depth.depthTexture; u.range.value.set(cam.near, cam.far); u.px.value.set(1 / W, 1 / H); }
+      for (const m of mats) { const u = m.uniforms; u.depth.value = T.depth.depthTexture; u.range.value.set(cam.near, cam.far); u.px.value.set(1 / W, 1 / H); u.inner.value.fromArray(kit.inner); }
       const e = eyeOf(cam, 0); const c = renderer.getClearColor(new THREE.Color()); const a = renderer.getClearAlpha(); renderer.setClearColor(0x000000, 1); try { draw(stage, e, T.near); } finally { renderer.setClearColor(c, a); }
       kit.spread ||= quad(SPREAD, { from: null, px: new THREE.Vector2() }); const s = kit.spread.uniforms;
       for (const [from, to, x, y] of [[T.near, T.near2, 1, 0], [T.near2, T.near, 0, 1], [T.near, T.wide2, 3, 0], [T.wide2, T.wide, 0, 1.5]]) { s.from.value = from.texture; s.px.value.set(x / from.width, y / from.height); cover(kit.spread, to); }
@@ -618,7 +663,7 @@ export function createQuality(host) {
           aside(() => mirror(cam, t));
         }
         if (stale) { aside(() => drawShades(cam)); stale = false; }
-        shade.shades.value = kit.targets.a.texture; shade.shadesPx.value.set(1 / size.x, 1 / size.y); shade.shaded.value = 1;
+        shade.shades.value = kit.targets.a.texture; shade.shadesPx.value.set((kit.targets.a.width - 2 * kit.rim) / size.x, (kit.targets.a.height - 2 * kit.rim) / size.y, kit.rim); shade.shaded.value = 1;
       } catch (e) { console.warn('shape-quality:', e); fail(String(e.message || e)); }
     },
     // After it: the glow is laid over it.
