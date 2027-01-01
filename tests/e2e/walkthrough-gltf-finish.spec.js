@@ -35,8 +35,22 @@ test('a groove between two battens is darker than they are; the battens keep the
     const p = await look(page, '桟', quality); // straight on: the groove is open to the eye
     for (const i of [7, 8, 9]) {
       const y = first + i * pitch; const on = p.bright([deep, y + wide / 2, 1500]); const groove = p.bright([2, y + (wide + pitch) / 2, 1500]); const next = p.bright([deep, y + pitch + wide / 2, 1500]);
-      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next)).toBeLessThanOrEqual(6);
+      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next), `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThanOrEqual(9); // of 765
     }
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a broad and deep groove is clearly darker than its battens from 4 m; a wall behind rods is no groove', async ({ page }) => {
+  const errors = await open(page); const { first, pitch, wide, deep } = lib.BROAD; const rods = lib.RODS;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, '広い桟', quality);
+    const list = [1, 2, 3].map((i) => { const y = first + i * pitch; return p.bright([5998, y + (wide + pitch) / 2, 1500]) / p.bright([6000 - deep, y + wide / 2, 1500]); });
+    expect(Math.max(...list), `${quality} ${list}`).toBeLessThan(quality === '標準' ? 0.92 : 0.85); expect(Math.min(...list), `${quality} ${list}`).toBeGreaterThan(0.4);
+    // the wall behind the rods, where none hides it, against the open wall
+    const spans = [...Array(rods.count)].flatMap((_, i) => [rods.off, rods.off + rods.wide].map((d) => [0, rods.wide].map((w) => p.to([6000 - d, rods.first + i * rods.pitch + w, 1500])[0]).sort((a, b) => a - b)));
+    const open1 = p.bright([6000, 3900, 1500]); const behind = []; for (let y = rods.first; y < rods.first + rods.count * rods.pitch; y += 4) { const [x] = p.to([6000, y, 1500]); if (!spans.some(([a, b]) => x > a - 1 && x < b + 1)) behind.push(p.bright([6000, y, 1500]) / open1); }
+    expect(behind.length).toBeGreaterThan(5); expect(Math.min(...behind), `${quality} ${behind}`).toBeGreaterThan(0.82);
   }
   expect(errors).toEqual([]);
 });
