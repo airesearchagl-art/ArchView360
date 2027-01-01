@@ -151,6 +151,8 @@ test('a scene that is only a place on one floor, or is missing there: the button
   expect(await pressed(page)).toEqual(['奥から']); await expect(note).toHaveCount(0); expect(ducts(await visible(page), '1F')).toEqual(['r1']); expect(await now(page)).toMatchObject({ duct: 'r1' });
   await floor(page, '2F'); await scene(page, '室内 経路1'); await scene(page, '手前から'); await floor(page, '1F'); // not here: what is visible stays
   expect(await pressed(page)).toEqual(['室内 経路1']); await expect(note).toHaveText('この階にはシーン「手前から」がないので、「室内 経路1」を出しています。'); expect(ducts(await visible(page), '1F')).toEqual(['r1']);
+  await floor(page, '2F'); await scene(page, '室内'); await scene(page, '手前から'); await floor(page, '1F'); // neither: the one that was pressed is named
+  expect(await pressed(page)).toEqual(['平面']); await expect(note).toHaveText('この階にはシーン「手前から」がないので、「平面」を出しています。');
   expect(errors).toEqual([]);
 });
 

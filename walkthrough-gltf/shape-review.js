@@ -346,7 +346,7 @@ export function createShapeReview(host) {
         if (n < 0 || only) { n = firstScene(list, lead.info.level); instead = { was: before[at - 1].name, now: nameAt(list, n), only }; }
         at = n + 1;
       }
-      if (here >= 0) sceneNow = here; else if (pressed) { sceneNow = at - 1; instead ||= { was: pressed.name, now: nameAt(list, at - 1) }; } // a scene that is only a place
+      if (here >= 0) sceneNow = here; else if (pressed) { sceneNow = at - 1; instead = { was: pressed.name, now: nameAt(list, at - 1) }; } // the one that was pressed is named, also when it was only a place
     }
     const s = list[sceneNow];
     if (posed && !walking && s && JSON.stringify(s.camera) !== JSON.stringify(pressed?.camera)) { look(s); place(); } // the same place: as one has turned it
@@ -880,7 +880,7 @@ export function createShapeReview(host) {
           on: { click: () => (o.off ? host.message(`${NOT_MADE}。`) : choose(() => compare.pick(i.id, o.id, at))) } }, o.name)))),
       ...(list.length ? [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'data-k': 'compare-back', 'aria-disabled': String(!compare.moved(at)), title: '案の選択だけを、シーンに保存された案へ戻します。見ている場所は変わりません', on: { click: () => { if (compare.moved(at)) choose(() => compare.release()); } } }, 'シーンの案に戻す'))] : []),
       ...(compare.dropped.length ? [warn(`この階では用意されていない組み合わせになるので、${compare.dropped.map((n) => `「${n}」`).join('')}をシーンの案に戻しました。`)] : []),
-      ...(compare.clash(at) ? [warn('重ねた階どうしでシーンの案が違い、用意されていない組み合わせになっています。')] : []),
+      ...(compare.clash(at) ? [warn('重ねた階の案が、用意されていない組み合わせになっています。')] : []),
       ...(compare.over ? [warn('比較の項目か案が多すぎるので、先に書かれた12個ずつだけを出しています。')] : []),
       ...(compare.unknown ? [warn('このファイルの比較の設定は、この版では読めません（シーンのとおりに出しています）。')] : []),
       ...(compare.bad ? [warn(`読めない指定の部品：${compare.bad}か所（シーンのとおりに出しています）`)] : [])];
