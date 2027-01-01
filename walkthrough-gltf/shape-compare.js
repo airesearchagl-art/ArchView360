@@ -139,6 +139,8 @@ export function createCompare() {
       }
       return some;
     },
+    // Floors together follow one of them: is that, without any choice by hand, a combination that was not made?
+    clash: (at) => files.length > 1 && files.some((f) => f.exclude.some((r) => met(r, at))),
     told: () => said.size > 0,
     // Is something shown that the scene would not show?
     moved: (at) => [...said.keys()].some((id) => files.some((f) => f.items.has(id) && now(id, at, f) !== base(id, at, f))),

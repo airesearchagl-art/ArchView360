@@ -132,7 +132,7 @@ export function createShapeReview(host) {
   let sceneNow = -1;                 // the scene button that is pressed, -1 for none
   let lead = null;                   // the part of the floor one is on: at and sceneNow count in its list of scenes
   let listed = [];                   // that list, kept while the next floor is loaded
-  let instead = null;                // { was, now }: names, when this floor does not have the scene that was pressed
+  let instead = null;                // { was, now, only }: names, when this floor does not have the scene that was pressed (only: it has one that is only a place)
   let posed = false;                 // the view was set by a scene: joining floors must not move it
   let loose = false;                 // the same, and its target is SketchUp's: anywhere on the line of sight
   const lights = new THREE.Group();
@@ -230,6 +230,14 @@ export function createShapeReview(host) {
     part.views ||= new Map();
     if (!part.views.has(n)) { const k = lead.info.scenes?.[n - 1] ? sameScene(lead.info.scenes, n - 1, own) : -1; part.views.set(n, (k >= 0 && own[k].shows ? k : firstScene(own, part.info.level)) + 1); }
     return part.views.get(n);
+  }
+  const nameAt = (list, n) => list[n]?.name ?? '元の表示';
+  // Said in the panel: a floor that does not have the scene, and what it shows in its place.
+  function insteadRows() {
+    const say = (floor, was, now, only) => el('p', { className: 'sr-warn', 'data-instead': floor }, only ? `${floor}のシーン「${was}」は視点だけなので、見え方は「${now}」です。` : `${floor}にはシーン「${was}」がないので、「${now}」を出しています。`);
+    const list = lead.info.scenes || []; const s = list[at - 1];
+    return [...(instead ? [say('この階', instead.was, instead.now, instead.only)] : []),
+      ...(s ? parts : []).filter((p) => p !== lead && p.info.scenes?.length && p.info.scenes !== list).flatMap((p) => { const n = sameScene(list, at - 1, p.info.scenes); return n >= 0 && p.info.scenes[n].shows ? [] : [say(p.label, s.name, nameAt(p.info.scenes, viewOf(p) - 1), n >= 0)]; })];
   }
   const inOwn = (x) => seenIn(x, viewOf(whose.get(x)));
   const ruled = (x) => (compare.out(x, at) ? false : shutters.seen(x) ?? doors.seen(x, at, (y) => (compare.has(y) ? compare.there(y, at) : inOwn(y))) ?? (compare.has(x) ? compare.there(x, at) : undefined));
@@ -331,12 +339,15 @@ export function createShapeReview(host) {
   function follow() {
     const list = lead.info.scenes || []; const before = listed; listed = list; instead = null;
     if (fresh) return false;
-    const was = at; const pressed = before[sceneNow]; const find = (n) => (before[n] ? sameScene(before, n, list) : -1);
-    if (at > 0) {
-      let n = find(at - 1); if (n < 0 || !list[n].shows) { n = firstScene(list, lead.info.level); instead = { was: before[at - 1]?.name, now: list[n]?.name ?? '元の表示' }; }
-      at = n + 1;
+    const was = at; const pressed = before[sceneNow]; const find = (n) => (before[n] ? sameScene(before, n, list) : -1); const here = find(sceneNow);
+    if (here >= 0 && list[here].shows) { sceneNow = here; at = here + 1; } else {
+      if (at > 0) {
+        let n = find(at - 1); const only = n >= 0 && !list[n].shows;
+        if (n < 0 || only) { n = firstScene(list, lead.info.level); instead = { was: before[at - 1].name, now: nameAt(list, n), only }; }
+        at = n + 1;
+      }
+      if (here >= 0) sceneNow = here; else if (pressed) { sceneNow = at - 1; instead ||= { was: pressed.name, now: nameAt(list, at - 1) }; } // a scene that is only a place
     }
-    if (sceneNow >= 0) { const n = find(sceneNow); sceneNow = n >= 0 && !(instead && list[n].shows) ? n : at - 1; }
     const s = list[sceneNow];
     if (posed && !walking && s && JSON.stringify(s.camera) !== JSON.stringify(pressed?.camera)) { look(s); place(); } // the same place: as one has turned it
     return at !== was || parts.some((p) => viewOf(p) !== at);
@@ -869,6 +880,7 @@ export function createShapeReview(host) {
           on: { click: () => (o.off ? host.message(`${NOT_MADE}。`) : choose(() => compare.pick(i.id, o.id, at))) } }, o.name)))),
       ...(list.length ? [el('div', { className: 'sr-row' }, el('button', { type: 'button', 'data-k': 'compare-back', 'aria-disabled': String(!compare.moved(at)), title: '案の選択だけを、シーンに保存された案へ戻します。見ている場所は変わりません', on: { click: () => { if (compare.moved(at)) choose(() => compare.release()); } } }, 'シーンの案に戻す'))] : []),
       ...(compare.dropped.length ? [warn(`この階では用意されていない組み合わせになるので、${compare.dropped.map((n) => `「${n}」`).join('')}をシーンの案に戻しました。`)] : []),
+      ...(compare.clash(at) ? [warn('重ねた階どうしでシーンの案が違い、用意されていない組み合わせになっています。')] : []),
       ...(compare.over ? [warn('比較の項目か案が多すぎるので、先に書かれた12個ずつだけを出しています。')] : []),
       ...(compare.unknown ? [warn('このファイルの比較の設定は、この版では読めません（シーンのとおりに出しています）。')] : []),
       ...(compare.bad ? [warn(`読めない指定の部品：${compare.bad}か所（シーンのとおりに出しています）`)] : [])];
@@ -1006,7 +1018,7 @@ export function createShapeReview(host) {
       el('p', { className: 'sr-help', 'data-help': walking ? 'walk' : 'orbit' }, el('span', { className: 'gw-m' }, help[0][0]), el('span', { className: 'gw-t' }, help[1][0])),
       el('p', { className: 'sr-note' }, '確認用の表示です。設計原本ではありません。'),
       ...(closed.length ? [el('p', { className: 'sr-warn', 'data-closed': closed.join(' ') }, `シーン「${scenes()[sceneNow].name}」に出る${closed.join('・')}は、まだ開いていません。ファイルを開いてから、シーンをもう一度押すと出ます。`)] : []),
-      ...(instead ? [el('p', { className: 'sr-warn', 'data-instead': '' }, `この階にはシーン「${instead.was}」がないので、「${instead.now}」を出しています。`)] : []),
+      ...insteadRows(),
       ...walkRow(), ...compareRows(),
       el('h2', {}, '選んだもの'), ...hiddenNote(), ...details(),
       el('h2', {}, '見る向き'),

@@ -28,12 +28,12 @@ const visible = (page) => gw(page, () => [...new Set(window.__gw.review.state().
 const pressed = (page) => page.locator('#gw-scenes button[aria-pressed="true"]').allTextContents();
 const has = (ids, name) => ids.some((x) => x.startsWith(`${name}-`));
 const ducts = (ids, level) => ids.filter((x) => x.startsWith('DU-') && x.endsWith(level)).map((x) => x.slice(3, -3));
-async function open(page, options = {}) {
+async function open(page, { lower = LOWER, upper = UPPER, ...options } = {}) {
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   await page.goto('/walkthrough-gltf.html'); await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
   await gw(page, () => { const q = window.__gw.review.slow; if (q) q.ms = 1e9; });
-  await page.setInputFiles('#gw-input', [['1F', LOWER], ['2F', UPPER]].map(([l, views]) => ({ name: `room_${l}.glb`, mimeType: 'model/gltf-binary', buffer: lib.compareGlb(l, { views, ...options }) })));
+  await page.setInputFiles('#gw-input', [['1F', lower], ['2F', upper]].map(([l, views]) => ({ name: `room_${l}.glb`, mimeType: 'model/gltf-binary', buffer: lib.compareGlb(l, { views, ...options }) })));
   await settled(page); return errors;
 }
 
@@ -128,8 +128,46 @@ test('two floors together: a scene that only one has shows the first one of the 
 });
 
 test('floors that list the same scenes keep the number, also where two have one name', async ({ page }) => {
-  const twice = UPPER.map((v) => (v.name === '室内 経路1' ? { ...v, name: '室内' } : v)); const save = [UPPER, LOWER]; UPPER = twice; LOWER = twice;
-  const errors = await open(page); [UPPER, LOWER] = save; await floor(page, '2F');
+  const twice = UPPER.map((v) => (v.name === '室内 経路1' ? { ...v, name: '室内' } : v));
+  const errors = await open(page, { lower: twice, upper: twice }); await floor(page, '2F');
   await gw(page, () => window.__gw.review.scene(4)); await settled(page); expect(ducts(await visible(page), '2F')).toEqual(['r1']);
   await floor(page, '1F'); expect(await gw(page, () => window.__gw.review.view().scene)).toBe(4); expect(ducts(await visible(page), '1F')).toEqual(['r1']); expect(errors).toEqual([]);
+});
+
+test('the second of a name where the other floor has one of it: that one', async ({ page }) => {
+  const upper = UPPER.map((v) => (v.name === '室内 経路1' ? { ...v, name: '室内' } : v));
+  const errors = await open(page, { upper }); await floor(page, '2F'); await gw(page, () => window.__gw.review.scene(4)); await settled(page);
+  await floor(page, '1F'); expect(await pressed(page)).toEqual(['室内']); await expect(page.locator('#sr [data-instead]')).toHaveCount(0); expect(errors).toEqual([]);
+});
+
+test('a scene that is only a place on one floor, or is missing there: the button, the panel and the picture agree', async ({ page }) => {
+  const [as, ...list] = lib.VIEWS; const place = list.find((v) => v.only); const v = Object.fromEntries(list.map((x) => [x.name, x])); const note = page.locator('#sr [data-instead]');
+  const upper = [as, v['室内 経路1'], v['室内'], { ...place, name: '奥から' }, { ...place, name: '手前から' }];
+  const lower = [as, v['平面'], { ...place, name: '室内' }, { ...v['室内 経路1'], name: '奥から' }, v['室内 経路1']];
+  const errors = await open(page, { upper, lower }); await floor(page, '2F');
+  await scene(page, '室内'); await floor(page, '1F'); // only a place here
+  expect(await pressed(page)).toEqual(['室内']); await expect(note).toHaveText('この階のシーン「室内」は視点だけなので、見え方は「平面」です。'); expect(has(await visible(page), 'CE')).toBe(false); expect(await now(page)).toMatchObject({ above: 'hide' });
+  await floor(page, '2F'); await scene(page, '元の表示'); await scene(page, '奥から'); await floor(page, '1F'); // more than a place here
+  expect(await pressed(page)).toEqual(['奥から']); await expect(note).toHaveCount(0); expect(ducts(await visible(page), '1F')).toEqual(['r1']); expect(await now(page)).toMatchObject({ duct: 'r1' });
+  await floor(page, '2F'); await scene(page, '室内 経路1'); await scene(page, '手前から'); await floor(page, '1F'); // not here: what is visible stays
+  expect(await pressed(page)).toEqual(['室内 経路1']); await expect(note).toHaveText('この階にはシーン「手前から」がないので、「室内 経路1」を出しています。'); expect(ducts(await visible(page), '1F')).toEqual(['r1']);
+  expect(errors).toEqual([]);
+});
+
+test('no scene of its own to fall back on: as exported, never an empty floor', async ({ page }) => {
+  const change = (j) => { for (const s of j.scenes[0].extras.shc.scenes) if (j.scenes[0].extras.shc.level === '1F') s.levels = ['2F']; };
+  const errors = await open(page, { change }); await floor(page, '2F'); await scene(page, '鳥瞰'); await floor(page, '1F');
+  expect(await pressed(page)).toEqual(['元の表示']); await expect(page.locator('#sr [data-instead]')).toHaveText('この階にはシーン「鳥瞰」がないので、「元の表示」を出しています。'); expect(has(await visible(page), 'FL')).toBe(true); expect(errors).toEqual([]);
+});
+
+test('two floors together: it is said when one lacks the scene, and when their options were not made together', async ({ page }) => {
+  const [as, ...list] = lib.VIEWS; const v = Object.fromEntries(list.map((x) => [x.name, x]));
+  const lower = [as, { ...v['室内'], duct: 'r2' }, v['室内 経路1']]; const upper = [as, { ...v['室内'], duct: 'r1', opening: 'closed' }, v['平面']];
+  const errors = await open(page, { lower, upper }); const clash = page.locator('#sr .sr-warn', { hasText: '用意されていない組み合わせになっています。' });
+  await scene(page, '室内'); await button(page, '全階を表示').click(); await settled(page);
+  await expect(clash).toHaveCount(1); await expect(page.locator('#sr [data-instead]')).toHaveCount(0); const ids = await visible(page);
+  const said = await now(page); expect(said).toMatchObject({ duct: 'r2', opening: 'closed' }); expect(ducts(ids, '1F')).toEqual(['r2']); expect(ducts(ids, '2F')).toEqual(['r2']);
+  await key(page, 'compare:duct:now').click(); await expect(clash).toHaveCount(0);
+  await gw(page, () => window.__gw.review.scene(1)); await settled(page); if ((await gw(page, () => window.__gw.review.state().levels)).length === 1) { await button(page, '全階を表示').click(); await settled(page); }
+  await expect(page.locator('#sr [data-instead="2F"]')).toHaveText('2Fにはシーン「室内 経路1」がないので、「室内」を出しています。'); expect(errors).toEqual([]);
 });
