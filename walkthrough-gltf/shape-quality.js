@@ -17,8 +17,10 @@
 // (no memory for a picture, a shader, a lost graphics card, too slow) ends in `light`, once said.
 //
 // Shades: the depth of what is solid and the way it faces, drawn first, tell where a point is hemmed in
-// (scalable ambient obscurance, McGuire et al. 2012). Drawn new whenever the eye or a door moves, so a door
-// leaves no shade behind. They take from the light of the room only: what shines, and glass, stay as they are.
+// (scalable ambient obscurance, McGuire et al. 2012), twice: widely and faintly for the room, narrowly for grooves and
+// joints. Each point of a face takes the shade of its own depth, so none leaks over an edge. Drawn new whenever the
+// eye or a door moves, so a door leaves no shade behind. They take from the light of the room only: what shines, and
+// glass, stay as they are.
 //
 // Shadow: one light from straight above, seen by nothing higher than a door, so that walls, beams and
 // ceilings throw none. It is drawn when something comes, goes or moves, or the eye gets far, not per picture.
@@ -32,17 +34,20 @@ const KEY = 'gw-quality';             // what was chosen on this device
 
 const SPEC = {
   standard: { scale: 0.5, pixels: 1.3e6, samples: 12, shadow: 1024 }, // of the shades: their size against the picture, and at most; px of the shadow
-  high: { scale: 1, pixels: 4.2e6, samples: 24, shadow: 2048 },
+  high: { scale: 1, pixels: 4.2e6, samples: 24, shadow: 1024 },
 };
 const COARSE = 2.6e6;                 // pixels of the picture itself: only when `standard` is too slow at its full size
-const SHADE = { radius: 0.45, strength: 0.19, deep: 0.5, reach: 30 }; // m, -, how dark at most (twice: see lit), m
+const SHADE = { radius: 0.45, full: 0.35, deep: 0.45, near: 0.045, nearFrom: 0.06, nearFull: 0.24, nearDeep: 0.5, reach: 30 }; // m; hemmed in so much (0 to 1) -> so dark; the same for grooves and joints, which are more hemmed in than a corner; m
 const ROOM = { env: 0.25, metal: 2.4, sky: 1.05, ground: 2.14, top: 0.65 }; // the gloss, how much more of it on metal (that has no colour but what it mirrors), the light all round: from above, from below against that, and the one that throws the shadow
-const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, blur: 0.08, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m; m up or down; ms between two while something moves
+const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m up or down; ms between two while something moves
+const UNDER = '0.3';                 // of the light all round that is gone in the shadow
 const GLOW = { least: 0.25, much: 1.4, most: 0.22 };      // how bright a face must shine, how much of it spreads, and at most: near a large one, a shining ceiling or a screen
 const GLASS = { rough: 0.06, env: 2.4 };                   // clear, and the glb says nothing better than "matt"
+const PANE = 0.08;                    // m: a pane of glass is not thicker
+const PAIRS = 5e6;                    // pairs of faces that are looked at for it in one mesh, at most; with more, the mesh stays as it is
 const RELIEF = 0.0012;                // m between the dark and the bright of a picture
 const STILL = 150;                    // ms without moving: one stands
-const SOFT = { small: 0.5, wide: 1 / 100, look: 200, wait: 400, in: 350, out: 180, clear: 600, blur: 250 }; // the reflection on the way: its size against the clear one; how far it is blurred, of its width; ms between two looks which glass it is, and at most for the answer; ms to come, to go, to get clear and to get soft again
+const SOFT = { small: 0.5, wide: 1 / 100, look: 200, wait: 400, in: 350, out: 180, clear: 600, blur: 250, most: 3000 }; // the reflection on the way: its size against the clear one; how far it is blurred, of its width; ms between two looks which glass it is, and at most for the answer; ms to come, to go, to get clear and to get soft again; and how long the first one is waited for
 const SPARE = 6;                      // ms of a picture that may go into the round things, until they are done
 const MIRROR = { size: 1024, triangles: 4e4, planes: 12, far: 15, least: 0.01, rough: 0.4 }; // px; of clear faces, at most; how many planes are looked at; m; share of the view; frosted glass shows no picture
 const SLOW = { ms: 50, over: 3000, wait: 1500 };           // the middle frame of so many ms takes longer than this: one step down
@@ -56,11 +61,27 @@ const quad = (fragmentShader, uniforms, more = {}) => new THREE.ShaderMaterial({
 const DEPTH = `
   uniform sampler2D depth; uniform vec2 range; varying vec2 at;
   float away(vec2 p) { float d = texture2D(depth, p).x; return range.x * range.y / (range.y - (range.y - range.x) * d); } // m in front of the eye`;
+// Beside the two shades of a point goes its depth, in two bytes: who takes the shade sees at once whose it is.
+const NEARNESS = 'vec2 write(float z) { float k = clamp(z / REACH, 0.0, 1.0) * 255.0; return vec2(floor(k) / 255.0, fract(k)); } float read(vec2 k) { return (floor(k.x * 255.0 + 0.5) + k.y) / 255.0 * REACH; }';
 const SHADES = `${DEPTH}
+  ${NEARNESS}
   uniform sampler2D facing; uniform vec2 px, open; uniform float scale;
   vec3 place(vec2 p, float z) { return vec3((p * 2.0 - 1.0) * open * z, -z); }
+  // How much stands in front of the point c, that faces n, within R m (r points of the picture). Every look goes to the
+  // middle of a point, where the depth was written: so next to nothing has to be forgiven (slack) and a groove counts.
+  float hemmed(vec3 c, vec3 n, float R, float r, int looks, float turns, float turn, float slack) {
+    float sum = 0.0;
+    for (int i = 0; i < looks; i++) {
+      float a = (float(i) + 0.5) / float(looks); float t = a * 6.2831853 * turns + turn;
+      vec2 p = (floor((at + vec2(cos(t), sin(t)) * max(a * r, 1.0) * px) / px) + 0.5) * px;
+      if (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) continue;
+      vec3 v = place(p, away(p)) - c; float vv = dot(v, v); float vn = dot(v, n) - slack;
+      float f = max(R * R - vv, 0.0); sum += f * f * f * max(vn, 0.0) * inversesqrt(vv + 1e-8);
+    }
+    return sum / (0.457 * pow(R, 6.0) * float(looks)); // 0: open all round, 1: closed; where two walls meet about 0.3
+  }
   void main() {
-    float z = away(at); gl_FragColor = vec4(1.0);
+    float z = away(at); gl_FragColor = vec4(1.0, 1.0, write(z));
     float r = RADIUS * scale / z; if (z > REACH || r < 2.0) return;
     vec3 c = place(at, z);
     vec3 n = texture2D(facing, at).xyz * 2.0 - 1.0;
@@ -71,28 +92,41 @@ const SHADES = `${DEPTH}
       n = cross(dx, dy);
     }
     n = normalize(n);
-    r = min(r, 160.0);
     float turn = 6.2831853 * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-    float sum = 0.0;
-    for (int i = 0; i < SAMPLES; i++) {
-      float a = (float(i) + 0.5) / float(SAMPLES); float t = a * 6.2831853 * TURNS + turn;
-      vec2 p = at + vec2(cos(t), sin(t)) * max(a * r, 1.5) * px;
-      if (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) continue;
-      vec3 v = place(p, away(p)) - c; float vv = dot(v, v); float vn = dot(v, n) - (0.008 + 0.0025 * z);
-      float f = max(RADIUS * RADIUS - vv, 0.0); sum += f * f * f * max(vn / (vv + 0.0004), 0.0);
-    }
-    float shade = max(0.0, 1.0 - sum * 5.0 * STRENGTH / (pow(RADIUS, 6.0) * float(SAMPLES))); shade = 1.0 - DEEP * (1.0 - shade * shade);
-    gl_FragColor = vec4(vec3(mix(shade, 1.0, smoothstep(REACH * 0.6, REACH, z))), 1.0);
+    float wide = DEEP * smoothstep(0.0, FULL, hemmed(c, n, RADIUS, min(r, 160.0), SAMPLES, 7.0, turn, 0.002 + 0.001 * z));
+    float q = NEAR * scale / z; float fine = q < 1.5 ? 0.0 : NEAR_DEEP * smoothstep(1.5, 4.0, q) * smoothstep(NEAR_FROM, NEAR_FULL, hemmed(c, n, NEAR, min(q, 60.0), NEAR_SAMPLES, 5.0, turn, 0.0005 + 0.0003 * z));
+    vec2 shade = 1.0 - vec2(wide, fine);
+    gl_FragColor.xy = mix(shade, vec2(1.0), smoothstep(REACH * 0.6, REACH, z));
   }`;
-const SOFTEN = `${DEPTH}
-  uniform sampler2D shades; uniform vec2 px;
+const SOFTEN = `${NEARNESS}
+  uniform sampler2D shades; uniform vec2 px; varying vec2 at;
   void main() { // along one direction, not across an edge
-    float z = away(at); float sum = 0.0, all = 0.0;
-    for (int i = -4; i <= 4; i++) {
-      vec2 p = at + float(i) * px; float w = exp(-float(i * i) / 10.0) * max(0.0, 1.0 - abs(away(p) - z) / (0.03 + 0.02 * z));
-      sum += w * texture2D(shades, p).x; all += w;
+    vec4 c = texture2D(shades, at); float z = read(c.zw); vec2 sum = vec2(0.0), all = vec2(0.0);
+    for (int i = -4; i <= 4; i++) { // the fine ones less, or a groove would be gone
+      vec4 s = i == 0 ? c : texture2D(shades, at + float(i) * px); vec2 w = exp(-float(i * i) / vec2(10.0, 2.5)) * max(0.0, 1.0 - abs(read(s.zw) - z) / (0.03 + 0.02 * z));
+      sum += w * s.xy; all += w;
     }
-    gl_FragColor = vec4(vec3(sum / max(all, 1e-4)), 1.0);
+    gl_FragColor = vec4(sum / max(all, vec2(1e-4)), c.zw);
+  }`;
+// In a material: the shade of this face, not that of what lies behind its edge. Where an edge runs through a point of the
+// picture, the shade there may belong to the other side: then the nearest one at this depth is taken (none: no shade).
+// Without it every beam and pipe in front of a shaded ceiling has a ragged rim, whatever smooths the edges themselves.
+const SHADED = `${NEARNESS.replaceAll('REACH', SHADE.reach.toFixed(1))}
+  uniform sampler2D shades; uniform vec2 shadesPx; uniform float shaded;
+  float shadeAt(float z) {
+    float slack = 0.01 + 0.006 * z + 1.5 * fwidth(z); if (z > ${SHADE.reach.toFixed(1)}) return 1.0;
+    ivec2 most = textureSize(shades, 0) - 1; vec2 p = gl_FragCoord.xy * shadesPx * vec2(most + 1) - 0.5; ivec2 o = ivec2(floor(p + 0.01)); vec2 f = clamp(p - vec2(o), 0.0, 1.0);
+    float sum = 0.0, all = 0.0;
+    for (int i = 0; i < 4; i++) {
+      ivec2 k = ivec2(i & 1, i >> 1); float w = (k.x == 1 ? f.x : 1.0 - f.x) * (k.y == 1 ? f.y : 1.0 - f.y); if (w < 0.02) continue;
+      vec4 s = texelFetch(shades, clamp(o + k, ivec2(0), most), 0); if (abs(read(s.zw) - z) < slack) { sum += w * s.x * s.y; all += w; }
+    }
+    if (all > 0.0) return sum / all;
+    o = ivec2(floor(p + 0.5)); float best = 3.0 * slack; sum = 1.0;
+    for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+      vec4 s = texelFetch(shades, clamp(o + ivec2(x, y), ivec2(0), most), 0); float d = abs(read(s.zw) - z); if (d < best) { best = d; sum = s.x * s.y; }
+    }
+    return sum;
   }`;
 // The room in the glass: from behind it, softened by `soft` (0: clear). A tent of nine looks into the smaller copies.
 const MIRRORED = `
@@ -173,25 +207,69 @@ export function createQuality(host) {
     if (l.maps.normalMap && l.normalScale) f.normalScale.copy(l.normalScale);
     if (l.maps.aoMap) f.aoMapIntensity = l.aoMapIntensity;
     f.onBeforeCompile = lit; if (!l.see && !m.transparent) f.defines.SHADED = '';
+    if (l.see) f.defines.PANE = ''; f.defaultAttributeValues = { round4: [0, 0, 0, 0], pane: [0] };
+    f.defines.ROUND = ''; // from the start: a mesh without round4 reads 0 there, and nothing is put together anew on the way
     f.userData.see = m.userData.see; f.userData.relief = !!m.map && !l.maps.normalMap && !l.see && !m.transparent && !m.alphaTest;
     fine.set(m, f); return f;
   }
+  // A pane of glass is a solid: a face towards the eye and one behind it. With both drawn its colour counts twice, and
+  // a pale green becomes a dark one. So the corners of such faces are marked, and a marked face is left out where it is
+  // seen from behind. A triangle is one when whoever goes into it, near any of its corners or in its middle, comes out
+  // of a face of the same member after less than PANE. A flat face is marked as a whole or not at all, or it would show
+  // two colours. Single sheets and blocks are drawn from both sides.
+  const searched = new WeakSet();      // geometries that were looked at
+  function panes(o) {
+    const g = o.geometry; if (searched.has(g)) return; searched.add(g); const idx = g.index; const pos = g.attributes.position; const total = (idx || pos).count; if (total / 3 > MIRROR.triangles) return; o.updateWorldMatrix(true, false);
+    const at = (i) => (idx ? idx.getX(i) : i); const turned = o.matrixWorld.determinant() < 0 ? -1 : 1; const p = [0, 1, 2].map(() => new THREE.Vector3()); const u = new THREE.Vector3(); const v = new THREE.Vector3(); let mark = null; let left = PAIRS;
+    const key = (n, sign) => [n.x, n.y, n.z].map((k) => Math.round(sign * k * 100) + 0).join();
+    for (const [, start, count] of o.userData.ranges || [[0, 0, total]]) {
+      const ways = new Map(); const edges = new Map(); // which way a face looks -> its triangles, in m; an edge -> the triangles at it
+      for (let i = start; i + 2 < start + count; i += 3) {
+        p.forEach((q, k) => q.fromBufferAttribute(pos, at(i + k)).applyMatrix4(o.matrixWorld)); const n = u.subVectors(p[1], p[0]).cross(v.subVectors(p[2], p[0])).clone(); if (!(n.length() > 0)) continue; n.normalize().multiplyScalar(turned);
+        const way = key(n, 1); if (!ways.has(way)) ways.set(way, { back: key(n, -1), list: [] }); const t = { i, n, area: v.subVectors(p[1], p[0]).cross(u.subVectors(p[2], p[0])).length(), p: p.map((q) => q.clone()), mid: p[0].clone().add(p[1]).add(p[2]).divideScalar(3), is: false, face: null }; ways.get(way).list.push(t);
+        const ends = p.map((q) => q.toArray().map((x) => Math.round(x * 1e4)).join()); for (const k of [0, 1, 2]) { const e = [ends[k], ends[(k + 1) % 3]].sort().join('|'); if (!edges.has(e)) edges.set(e, []); edges.get(e).push(t); t.edges = (t.edges || []).concat(e); }
+      }
+      for (const { back, list } of ways.values()) {
+        const other = ways.get(back)?.list; if (!other) continue;
+        const n0 = list[0].n.toArray().map(Math.abs); const axis = n0.indexOf(Math.min(...n0)); const side = (t, f) => f(...t.p.map((q) => q.getComponent(axis))); // across the faces: only those beside each other are compared
+        const all = list.concat(other).map((q) => ({ q, lo: side(q, Math.min), hi: side(q, Math.max) })).sort((a, b) => a.lo - b.lo); const widest = all.reduce((w, a) => Math.max(w, a.hi - a.lo), 0);
+        for (const t of list) {
+          const lo = side(t, Math.min); const hi = side(t, Math.max); let from = 0; for (let end = all.length; from < end;) { const k = (from + end) >> 1; if (all[k].lo < lo - widest) from = k + 1; else end = k; }
+          const near = []; for (let k = from; k < all.length && all[k].lo <= hi; k++) { left--; const q = all[k].q; const d = u.subVectors(t.mid, q.mid).dot(t.n); if (d > 0.0005 && d < PANE) near.push({ q, d }); }
+          if (left < 0) return; if (!near.length) continue; near.sort((a, b) => a.d - b.d);
+          const out = (x) => { const f = near.find(({ q }) => over(x, q, t.n)); return !!f && f.q.n.dot(t.n) < 0; };
+          t.is = out(t.mid) && t.p.every((q) => out(v.copy(q).lerp(t.mid, 0.1).clone()));
+        }
+      }
+      for (const { list } of ways.values()) for (const first of list) {
+        if (first.face) continue; const face = [first]; first.face = face; let all = 0; let ok = 0; // what lies in one plane and hangs together
+        for (const t of face) { all += t.area; if (t.is) ok += t.area; for (const e of t.edges) for (const q of edges.get(e)) if (!q.face && q.n.dot(first.n) > 0.9999 && Math.abs(u.subVectors(q.mid, first.mid).dot(first.n)) < 0.0005) { q.face = face; face.push(q); } }
+        if (ok < 0.98 * all) continue; mark ||= new Uint8Array(pos.count); for (const t of face) for (const k of [0, 1, 2]) mark[at(t.i + k)] = 1;
+      }
+    }
+    if (mark) g.setAttribute('pane', new THREE.BufferAttribute(mark, 1));
+  }
+  // Is x, seen along n, over this triangle?
+  function over(x, { p }, n) { const e = new THREE.Vector3(); const f = new THREE.Vector3(); let plus = false; let minus = false; for (let k = 0; k < 3; k++) { const s = e.subVectors(p[(k + 1) % 3], p[k]).cross(f.subVectors(x, p[k])).dot(n); if (s > 1e-9) plus = true; if (s < -1e-9) minus = true; } return !(plus && minus); }
   // The shades take from the light all round, not from what shines; and what is too bright is eased.
   const shade = { shades: { value: null }, shadesPx: { value: new THREE.Vector2() }, shaded: { value: 0 } };
   function lit(s) {
     roundly(s); Object.assign(s.uniforms, shade);
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n#ifdef SHADED\nuniform sampler2D shades; uniform vec2 shadesPx; uniform float shaded;\n#endif')
-      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n#ifdef SHADED\nif (shaded > 0.5) { float a = texture2D(shades, gl_FragCoord.xy * shadesPx).x; a *= a; reflectedLight.indirectDiffuse *= a; reflectedLight.indirectSpecular *= a; }\n#endif')
+    s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_fragment>', '#ifdef PANE\nbool behind = !gl_FrontFacing;\n#ifdef FLIP_SIDED\nbehind = !behind;\n#endif\nif (vPane > 0.99 && behind) discard;\n#endif\n#include <clipping_planes_fragment>')
+      .replace('#include <common>', `#include <common>\n#ifdef PANE\nvarying float vPane;\n#endif\n#ifdef SHADED\n${SHADED}\n#endif`)
+      .replace('#include <aomap_fragment>', `#include <aomap_fragment>\n#ifdef SHADED\nif (shaded > 0.5) { float a = shadeAt(vViewPosition.z);\n#if NUM_DIR_LIGHTS > 0\nvec3 top = directionalLights[0].color * saturate(dot(geometryNormal, directionalLights[0].direction)) * BRDF_Lambert(material.diffuseColor); float full = top.r + top.g + top.b;\nif (full > 1e-4) a *= 1.0 - ${UNDER} * saturate(dot(geometryNormal, directionalLights[0].direction)) * (1.0 - min(1.0, dot(reflectedLight.directDiffuse, vec3(1.0)) / full)); // what keeps the light from above away keeps some of the rest away too\n#endif\n reflectedLight.indirectDiffuse *= a; reflectedLight.indirectSpecular *= a; }\n#endif`)
       .replace('#include <tonemapping_fragment>', EASE);
   }
-  // Lit by the second normals where a mesh has them and they are not 0.
-  function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
+  // Lit by the second normals where a mesh has them and they are not 0. And a face that is seen from above although its
+  // own normal looks down is kept clear of its own shadow on the side where the light comes from.
+  const UPWARDS = THREE.ShaderChunk.shadowmap_vertex.replace('vec4 shadowWorldPosition;', 'vec4 shadowWorldPosition; if (shadowWorldNormal.y < 0.0) shadowWorldNormal = -shadowWorldNormal;');
+  function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <shadowmap_vertex>', UPWARDS).replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#ifdef PANE\nattribute float pane; varying float vPane;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef PANE\nvPane = pane;\n#endif\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
   const meshes = function* () { for (const p of parts) { const list = []; p.root.traverse((o) => { if (o.isMesh || o.isLineSegments) list.push(o); }); yield* list; } };
   const each = (material, f) => (Array.isArray(material) ? material.map(f) : f(material));
   const back = new Map();             // the finer one -> the light one
   function change(on) {
     for (const o of meshes()) {
-      if (o.isMesh) o.material = on ? each(o.material, (m) => { const f = finer(m); if (f !== m) back.set(f, m); return f; }) : each(o.material, (m) => back.get(m) || m);
+      if (o.isMesh) o.material = on ? each(o.material, (m) => { if (m.userData.see) panes(o); const f = finer(m); if (f !== m) back.set(f, m); return f; }) : each(o.material, (m) => back.get(m) || m);
       const see = o.isMesh && [].concat(o.material).some((m) => m.transparent); const holes = o.isMesh && [].concat(o.material).some((m) => m.alphaTest > 0);
       for (const [layer, is] of [[SOLID, o.isMesh && !see && !holes], [SEEN, !see]]) if (on && is) o.layers.enable(layer); else o.layers.disable(layer);
     }
@@ -204,8 +282,8 @@ export function createQuality(host) {
   function overhead(on, px = 0) {
     const l = kit?.top; renderer.shadowMap.enabled = on; for (const o of meshes()) if (o.isMesh) { o.castShadow = on && ![].concat(o.material).some((m) => m.transparent || m.alphaTest > 0); o.receiveShadow = on; }
     if (!on) { if (l) { scene.remove(l, l.target); l.shadow.map?.dispose(); l.shadow.map = null; } return; }
-    renderer.shadowMap.type = THREE.PCFShadowMap; renderer.shadowMap.autoUpdate = false; scene.add(l, l.target); l.layers.enable(SEEN);
-    if (l.shadow.mapSize.x !== px) { l.shadow.map?.dispose(); l.shadow.map = null; l.shadow.mapSize.set(px, px); l.shadow.radius = SHADOW.blur * px / SHADOW.area; }
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false; scene.add(l, l.target); l.layers.enable(SEEN);
+    if (l.shadow.mapSize.x !== px) { l.shadow.map?.dispose(); l.shadow.map = null; l.shadow.mapSize.set(px, px); }
     l.userData.at = null; throws = true;
   }
   function throwShadow(cam, t) {
@@ -228,10 +306,10 @@ export function createQuality(host) {
         try { soft = yield* softNormals(geo, m.matrixWorld.getMaxScaleOnAxis()); } catch (e) { console.warn('shape-quality: round', e); } // no memory for it: as the file says
         if (soft) { const a = new THREE.BufferAttribute(soft, 4, true); a.onUploadCallback = () => { a.box = gl.getParameter(gl.ARRAY_BUFFER_BINDING); }; geo.setAttribute('round4', a); } else even.add(geo);
       }
-      if (geo.attributes.round4) { for (const o of list) for (const f of [].concat(o.material)) if (back.has(f) && f.defines.ROUND === undefined) { f.defines.ROUND = ''; f.needsUpdate = true; } dirty = true; }
+      if (geo.attributes.round4) dirty = true;
     }
   }
-  function round(on) { work = on ? rounding() : null; if (!on) for (const f of fine.values()) if (f.defines.ROUND !== undefined) { delete f.defines.ROUND; f.needsUpdate = true; } }
+  function round(on) { work = on ? rounding() : null; }
   function unround() { // an attribute that is taken away is not freed by three.js
     work = null; for (const o of meshes()) { const a = o.isMesh && o.geometry.attributes.round4; if (!a) continue; if (a.box) { gl.deleteBuffer(a.box); a.box = null; } o.geometry.deleteAttribute('round4'); }
   }
@@ -258,13 +336,13 @@ export function createQuality(host) {
     kit.solid = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false }); kit.facing = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide, blending: THREE.NoBlending }); kit.eye = new THREE.PerspectiveCamera(); kit.eye.matrixAutoUpdate = false; kit.eye.matrixWorldAutoUpdate = false;
     kit.made.push(kit.solid, kit.facing);
     const top = kit.top = new THREE.DirectionalLight(0xffffff, ROOM.top); top.castShadow = true; const half = SHADOW.area / 2; // straight down; `height` is where its view begins
-    top.shadow.camera.up.set(0, 0, -1); Object.assign(top.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 0, far: SHADOW.height + SHADOW.below }); top.shadow.camera.updateProjectionMatrix(); top.shadow.bias = -0.0008; top.shadow.normalBias = 0.02;
+    top.shadow.camera.up.set(0, 0, -1); Object.assign(top.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 0, far: SHADOW.height + SHADOW.below }); top.shadow.camera.updateProjectionMatrix(); top.shadow.bias = -0.0008; top.shadow.normalBias = 0.055;
   }
   function shaders(spec) {
     if (kit.spec === spec) return; kit.spec = spec; for (const k of ['shades', 'soften']) kit[k]?.dispose();
     const range = new THREE.Vector2(); const fixed = (v) => v.toFixed(4);
-    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), STRENGTH: fixed(SHADE.strength), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, TURNS: '7.0' } });
-    kit.soften = quad(SOFTEN, { depth: null, range, shades: null, px: new THREE.Vector2() });
+    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), FULL: fixed(SHADE.full), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, NEAR: fixed(SHADE.near), NEAR_FROM: fixed(SHADE.nearFrom), NEAR_FULL: fixed(SHADE.nearFull), NEAR_DEEP: fixed(SHADE.nearDeep), NEAR_SAMPLES: Math.round(spec.samples * 0.7) } });
+    kit.soften = quad(SOFTEN, { shades: null, px: new THREE.Vector2() }, { defines: { REACH: fixed(SHADE.reach) } });
   }
   function fit() { // the size of the canvas and of what is drawn beside it
     const spec = SPEC[now]; const w = host.canvas.clientWidth || window.innerWidth; const h = host.canvas.clientHeight || window.innerHeight;
@@ -274,7 +352,7 @@ export function createQuality(host) {
     if (kit.targets.depth?.width === W && kit.targets.depth.height === H) return;
     for (const t of ['depth', 'a', 'b']) { kit.targets[t]?.depthTexture?.dispose(); kit.targets[t]?.dispose(); delete kit.targets[t]; }
     kit.targets.depth = target(W, H, { depthBuffer: true, depthTexture: new THREE.DepthTexture(W, H, THREE.UnsignedIntType), minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-    kit.targets.a = target(W, H); kit.targets.b = target(W, H); stale = true;
+    const points = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }; kit.targets.a = target(W, H, points); kit.targets.b = target(W, H, points); stale = true;
   }
 
   // Draws something beside the picture and puts back whatever it had to touch, also when it fails.
@@ -293,7 +371,7 @@ export function createQuality(host) {
   function drawShades(cam) {
     const { depth, a, b } = kit.targets; const W = depth.width; const H = depth.height; const P = cam.projectionMatrix.elements;
     scene.overrideMaterial = kit.facing; scene.background = null; draw(scene, eyeOf(cam, SOLID), depth); scene.overrideMaterial = null;
-    const s = kit.shades.uniforms; s.facing.value = depth.texture; s.depth.value = kit.soften.uniforms.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.scale.value = H * P[5] / 2;
+    const s = kit.shades.uniforms; s.facing.value = depth.texture; s.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.scale.value = H * P[5] / 2;
     cover(kit.shades, a);
     const u = kit.soften.uniforms; u.shades.value = a.texture; u.px.value.set(1 / W, 0); cover(kit.soften, b); u.shades.value = b.texture; u.px.value.set(0, 1 / H); cover(kit.soften, a);
   }
@@ -406,11 +484,13 @@ export function createQuality(host) {
   }
   function drop() { if (asked?.done) gl.deleteSync(asked.done); if (asked?.box) gl.deleteBuffer(asked.box); asked = null; }
 
+  const mirrorSize = (name) => { const k = Math.min(0.5, MIRROR.size / Math.max(size.x, size.y)) * (name === 'mirror' ? 1 : SOFT.small); return [size.x, size.y].map((v) => Math.max(1, Math.round(v * k))); };
+  const mirrorTarget = (name) => target(...mirrorSize(name), { depthBuffer: true, type: gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? THREE.HalfFloatType : THREE.UnsignedByteType, samples: name === 'mirror' ? 4 : 0, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
   // The room as seen from behind the glass. Clear things are left out, so no reflection holds another.
   function reflect(cam, p, name) {
-    const k = Math.min(0.5, MIRROR.size / Math.max(size.x, size.y)) * (name === 'mirror' ? 1 : SOFT.small); const W = Math.max(1, Math.round(size.x * k)); const H = Math.max(1, Math.round(size.y * k)); const T = kit.targets;
+    const T = kit.targets; const [W, H] = mirrorSize(name);
     if (T[name] && (T[name].width !== W || T[name].height !== H)) { T[name].dispose(); delete T[name]; }
-    T[name] ||= target(W, H, { depthBuffer: true, type: gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? THREE.HalfFloatType : THREE.UnsignedByteType, samples: name === 'mirror' ? 4 : 0, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    T[name] ||= mirrorTarget(name);
     const side = Math.sign(offs(p, eyeAt(cam))); const n = p.normal.clone().multiplyScalar(side); const d = -p.at * side; // the plane, facing the eye
     const flip = new THREE.Matrix4().set(1 - 2 * n.x * n.x, -2 * n.x * n.y, -2 * n.x * n.z, -2 * n.x * d, -2 * n.x * n.y, 1 - 2 * n.y * n.y, -2 * n.y * n.z, -2 * n.y * d, -2 * n.x * n.z, -2 * n.y * n.z, 1 - 2 * n.z * n.z, -2 * n.z * d, 0, 0, 0, 1);
     const e = eyeOf(cam, SEEN); e.matrixWorld.premultiply(flip).multiply(new THREE.Matrix4().makeScale(-1, 1, 1)); e.matrixWorldInverse.copy(e.matrixWorld).invert(); // mirrored twice: the faces keep their winding, the picture is turned round
@@ -422,22 +502,33 @@ export function createQuality(host) {
     for (const m of kit.panes.children) { m.visible = visible(m.userData.of); m.matrix.copy(m.userData.of.matrixWorld); } kit.panes.updateMatrixWorld(true);
     shown.from = name; dirty = false;
   }
+  const reflecting = () => new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
+    uniforms: { room: { value: null }, show: { value: 0 }, soft: { value: 1 }, wide: { value: SOFT.wide }, n: { value: new THREE.Vector3() }, px: { value: new THREE.Vector2() } },
+    vertexShader: 'varying vec3 at; void main() { vec4 w = modelMatrix * vec4(position, 1.0); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }', fragmentShader: MIRRORED });
   function pane(p) { // the glass that reflects from now on
     plain(); shown = p; if (!p) return;
-    kit.glass ||= new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2,
-      uniforms: { room: { value: null }, show: { value: 0 }, soft: { value: 1 }, wide: { value: SOFT.wide }, n: { value: new THREE.Vector3() }, px: { value: new THREE.Vector2() } },
-      vertexShader: 'varying vec3 at; void main() { vec4 w = modelMatrix * vec4(position, 1.0); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }', fragmentShader: MIRRORED });
+    kit.glass ||= reflecting();
     kit.panes = new THREE.Group(); for (const f of p.faces) { const m = new THREE.Mesh(f.geometry, kit.glass); m.matrixAutoUpdate = false; m.frustumCulled = false; m.renderOrder = 5; m.userData.of = f.userData.of; kit.panes.add(m); }
     scene.add(kit.panes); dirty = true;
   }
   function plain() { if (kit?.panes) { scene.remove(kit.panes); kit.panes.clear(); kit.panes = null; } shown = null; show = 0; }
 
+  // The commands for the graphics card are put together for everything in the room at once, with the first picture: else
+  // each would be when its thing first comes into view, and who walks on or turns round would wait for it. The card does
+  // that by itself meanwhile; no glass reflects until what it needs is there (or `most` has gone by).
+  function prepare(cam, t) {
+    const had = new Set(renderer.info.programs); const old = renderer.getRenderTarget();
+    const all = (to, eye, more) => { const g = new THREE.Group(); for (const m of more) g.add(new THREE.Mesh(kit.screen.geometry, m)); scene.add(g); try { renderer.setRenderTarget(to); renderer.compile(scene, eye); } finally { scene.remove(g); renderer.setRenderTarget(old); } };
+    if (now === 'high') { all(kit.targets.glance ||= mirrorTarget('glance'), eyeOf(cam, SEEN), [kit.solid]); all(null, cam, [kit.glass ||= reflecting()]); } else all(null, cam, []);
+    kit.warm = { since: t, list: renderer.info.programs.filter((p) => !had.has(p)) };
+  }
+  function ready(t) { const k = kit.warm; if (k.list.length && (t - k.since > SOFT.most || k.list.every((p) => p.isReady()))) k.list = []; return !k.list.length; }
   // Once per picture: which glass, how much of it, how clear; and the room in it anew when something moved.
   const ease = (x) => x * x * (3 - 2 * x);
   function mirror(cam, t) {
     const dt = Math.min(100, t - tick); tick = t; const still = t - movedAt >= STILL;
     mirrors ||= planesOf();
-    if (!mirrors.length) return;
+    if (!mirrors.length || !ready(t)) return;
     if (asked) answer(t);
     if (still ? settled !== movedAt : glide && !asked && t - looked > SOFT.look) { looked = t; if (still) settled = movedAt; ask(cam); }
     const on = shown && there(shown, cam); if (shown && !on) show = 0;
@@ -476,7 +567,7 @@ export function createQuality(host) {
     try {
       renderer.debug.onShaderError = (g, program, v, f) => { trouble = '描画の命令を組み立てられませんでした'; console.warn('shape-quality: shader', g.getProgramInfoLog(program), g.getShaderInfoLog(v), g.getShaderInfoLog(f)); };
       if (!kit) begin();
-      now = m;
+      now = m; kit.warm = null;
       if (from === 'light') change(true);
       relief(m === 'high'); round(m === 'high'); if (m !== 'high') { plain(); unround(); unlamp(); for (const k of ['mirror', 'glance', 'vote']) { kit.targets[k]?.dispose(); delete kit.targets[k]; } } shaders(SPEC[m]); fit(); overhead(true, SPEC[m].shadow); plain(); drop(); aim = null; stale = dirty = glows = true; times = []; moving = 0; since = performance.now(); before = 0; movedAt = tick = since; looked = 0; clear = 0; settled = -1;
     } catch (e) { console.warn('shape-quality:', e); if (now === 'light') now = m; fail(String(e.message || e)); }
@@ -521,7 +612,7 @@ export function createQuality(host) {
       if (!last.equals(cam.matrixWorld) || !lastView.equals(cam.projectionMatrix)) { last.copy(cam.matrixWorld); lastView.copy(cam.projectionMatrix); stale = dirty = glows = true; movedAt = t; }
       sharpen(true);
       try {
-        scene.updateMatrixWorld(); throwShadow(cam, t);
+        scene.updateMatrixWorld(); throwShadow(cam, t); if (!kit.warm) aside(() => prepare(cam, t));
         if (now === 'high') {
           if (work) { const end = performance.now() + SPARE; while (work && performance.now() < end) if (work.next().done) work = null; }
           aside(() => mirror(cam, t));

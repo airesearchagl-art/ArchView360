@@ -180,6 +180,8 @@ export function createShapeReview(host) {
   function material(src) {
     if (materials.has(src)) return materials.get(src);
     let map = src.map || null;
+    // Some writers ask for a picture without its smaller copies: from afar its grain turns into waves that are not there.
+    if (map && !map.isCompressedTexture && !(src.alphaTest > 0) && map.magFilter === THREE.LinearFilter && map.minFilter === THREE.LinearFilter) { map.minFilter = THREE.LinearMipmapLinearFilter; map.generateMipmaps = true; }
     const key = map && pictureKey(map);
     if (key) {
       if (pictures.has(key)) { const same = pictures.get(key); if (same !== map) { map.dispose(); spare.add(map.image); map = same; } } else pictures.set(key, map);

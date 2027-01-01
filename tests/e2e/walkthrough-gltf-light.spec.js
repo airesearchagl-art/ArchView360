@@ -110,7 +110,7 @@ test('the finer ways: a soft shadow under the table, no outlines until someone a
   const errors = await open(page); const lines = page.getByLabel('輪郭線'); await expect(lines).toBeChecked();
   const q = () => page.evaluate(() => window.__gw.review.quality());
   const spots = [[4800, 1400, 0], [4800, 2250, 0]]; const light = async () => { const at = await look(page, '机'); return colours(page, spots.map(at)); }; const first = await light(); expect(first[0]).toEqual(first[1]);
-  for (const [quality, size] of [['標準', 1024], ['高精細', 2048]]) {
+  for (const [quality, size] of [['標準', 1024], ['高精細', 1024]]) {
     const at = await look(page, '机', quality); const [under, beside] = await colours(page, spots.map(at));
     expect(sum(under), `${quality} ${under} ${beside}`).toBeLessThan(sum(beside) * 0.93); expect(sum(under)).toBeGreaterThan(sum(beside) * 0.5);
     expect((await q()).shadow).toBe(size); await expect(lines).not.toBeChecked();
