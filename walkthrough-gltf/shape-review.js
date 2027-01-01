@@ -133,9 +133,12 @@ export function createShapeReview(host) {
   let posed = false;                 // the view was set by a scene: joining floors must not move it
   let loose = false;                 // the same, and its target is SketchUp's: anywhere on the line of sight
   const lights = new THREE.Group();
+  // As much from below as from above, so that a white ceiling is white; the slanted one tells the walls apart.
   const sun = new THREE.DirectionalLight(0xffffff, 1.6);
   sun.position.set(0.5, 1, 0.8);
-  const sky = new THREE.HemisphereLight(0xffffff, 0x8a8f98, 2.0); lights.add(sky, sun);
+  const sky = new THREE.HemisphereLight(0xffffff, 0xffffff, 2.0); lights.add(sky, sun);
+  // view.colours: the same light from everywhere, just enough to give a surface the colour that the file says.
+  function usual() { const c = view.colours; sky.intensity = c ? Math.PI : 2.0; sky.groundColor.setScalar(c ? 1 : 1.2); sun.visible = !c; }
   const extra = new THREE.Group();   // highlight, changes, spaces: rebuilt when needed
   const caps = new THREE.Group();    // the cut faces of the section planes
   const planes = [new THREE.Plane(), new THREE.Plane(), new THREE.Plane()];
@@ -148,11 +151,11 @@ export function createShapeReview(host) {
   let folded = null;                 // the panel folded to its first line: at first on a small screen, then as the user leaves it
   const materials = new Map();
   // Kept while switching floors.
-  const view = { section: [null, null, null], flip: [false, false, false], edges: true, spaces: false, changes: false };
+  const view = { section: [null, null, null], flip: [false, false, false], edges: null, spaces: false, changes: false, colours: false }; // edges: null until someone says: not where the room is drawn finer
   let picked = null;                 // labels of the floors ticked to be shown together, or null: one floor
   let together = null;               // those that are loaded that way
   let cuts = [null, null, null];     // per axis: { at, faces, open, lines } of the shown categories
-  const quality = uses('quality') ? createQuality({ scene, canvas, renderer, lights: { sky, sun }, message: host.message, changed: () => refresh(), optional: (o) => compare.has(o.userData), left: (o) => compare.has(o.userData) && !drawn(o) }) : null; // finer, for someone who walks
+  const quality = uses('quality') ? createQuality({ scene, canvas, renderer, lights: { sky, sun }, usual, floorY: host.floorY, message: host.message, changed: () => refresh(), optional: (o) => compare.has(o.userData), left: (o) => compare.has(o.userData) && !drawn(o) }) : null; // finer, for someone who walks
   let fresh = true;
   let refit = false;                 // set when other floors are added or left out
   const tags = createTags();         // what is switched on and off, also for floors that are shown later; reference points start off
@@ -168,7 +171,7 @@ export function createShapeReview(host) {
   const pictureKey = (t) => (/^[0-9a-f]{16,64}$/i.test(t.name) ? [t.name, t.image?.width, t.image?.height, t.wrapS, t.wrapT, t.magFilter, t.minFilter, t.channel, t.colorSpace, t.flipY, t.rotation, ...t.offset, ...t.repeat, ...t.center].join() : null);
   const spare = new Set();           // pictures of the floor being read that came before: closed when all of its materials are known
   function closeSpare() {
-    const used = quality?.images() || new Set(); for (const m of materials.values()) if (m.map) used.add(m.map.image);
+    const used = quality?.images() || new Set(); for (const m of materials.values()) for (const t of [m.map, m.emissiveMap]) if (t) used.add(t.image);
     for (const i of spare) if (!used.has(i)) i?.close?.(); spare.clear();
   }
   function material(src) {
@@ -182,6 +185,7 @@ export function createShapeReview(host) {
     const m = new THREE.MeshLambertMaterial({ color: src.color, map, side: THREE.DoubleSide, transparent: kind === 'veil' || kind === 'holes', opacity: src.opacity,
       depthWrite: kind !== 'veil', alphaTest: kind === 'holes' ? 0.02 : kind === 'cut' ? src.alphaTest : 0, clippingPlanes: active(),
       polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
+    if (src.emissive) { m.emissive.copy(src.emissive); m.emissiveMap = src.emissiveMap || null; m.userData.glow = src.emissiveIntensity; m.emissiveIntensity = view.colours ? 0 : src.emissiveIntensity; } // a lamp shines
     m.userData.see = kind === 'veil';
     quality?.keep(src, m, kind === 'veil');
     src.dispose();
@@ -225,7 +229,9 @@ export function createShapeReview(host) {
   // Asked before anything is drawn or cut, so that a cut goes through the doors as the glb has them.
   const sliced = () => view.section.some((v) => v !== null);
   const inHand = () => on && walking && !sliced() && !host.xrActive();
-  const sync = () => { const h = inHand(); const a = doors.control(h); const xr = host.toXr() || host.xrActive(); const b = !!quality?.control(h && !xr, xr); return a || b; };
+  const sync = () => { const h = inHand(); const a = doors.control(h); const xr = host.toXr() || host.xrActive(); const b = !!quality?.control(h && !xr && !view.colours, xr); return a || b; };
+  const edged = () => view.edges ?? (quality?.now ?? 'light') === 'light';
+  function tint(on) { view.colours = on; for (const m of materials.values()) if (m.userData.glow !== undefined) m.emissiveIntensity = on ? 0 : m.userData.glow; sync(); if ((quality?.now ?? 'light') === 'light') usual(); }
   function cutAt(axis) {
     const at = view.section[axis];
     if (at === null) return null;
@@ -287,7 +293,7 @@ export function createShapeReview(host) {
 
   // ---- attach / detach
   function attach(info, root, label) {
-    if (!on) { scene.add(lights, extra, caps); on = true; }
+    if (!on) { scene.add(lights, extra, caps); on = true; if ((quality?.now ?? 'light') === 'light') usual(); }
     addPart(info, root, label);
     let fitted = false;
     if (fresh) {
@@ -314,8 +320,16 @@ export function createShapeReview(host) {
     }
     for (const m of info.members) { const u = part.tags.unit(m); if (u.reference) tags.startOff(u); }
     root.traverse((o) => {
+      if (o.isMesh && !o.geometry.attributes.normal) flatten(o.geometry);
+      if (o.isLight) o.layers.disableAll(); // the room is lit from here; what hangs below it stays
       if (o.isLineSegments) { o.material.dispose(); o.material = new THREE.LineBasicMaterial({ color: 0x20242b, transparent: true, opacity: 0.55 }); }
     });
+  }
+
+  // A mesh without normals: flat faces, as glTF asks for. The triangles keep their order, so the ranges hold.
+  function flatten(g) {
+    if (g.index) { const n = g.index.count; for (const [k, a] of Object.entries(g.toNonIndexed().attributes)) g.setAttribute(k, a); g.setIndex(new THREE.BufferAttribute(Uint32Array.from({ length: n }, (_, i) => i), 1)); }
+    g.computeVertexNormals();
   }
 
   // The members of which a node is ours to switch, with all of their nodes: a part that does not move counts too.
@@ -327,7 +341,7 @@ export function createShapeReview(host) {
 
   // The host is about to free the model.
   function detach() {
-    clearTimeout(capTimer); closeSpare(); quality?.free();
+    clearTimeout(capTimer); closeSpare(); quality?.free(plain());
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
     parts = []; selected = null; taps = []; materials.clear(); extent = null; doors.clear(); shutters.clear(); compare.clear(); held.clear();
@@ -422,7 +436,7 @@ export function createShapeReview(host) {
     for (const p of parts) {
       p.root.traverse((o) => {
         if (o.userData.category === undefined && o.userData.group === undefined) return;
-        o.visible = shown(p, o.userData) && (!o.userData.edges || view.edges) && drawn(o);
+        o.visible = shown(p, o.userData) && (!o.userData.edges || edged()) && drawn(o);
       });
       if (view.changes) {
         p.info.members.forEach((m, i) => {
@@ -801,7 +815,7 @@ export function createShapeReview(host) {
   // Automatic doors: how they behave for someone who walks.
   function doorRows() {
     if (!doors.count && !doors.still.length) return [];
-    const mode = (label, m, title) => el('button', { type: 'button', 'data-k': `door-${m}`, 'aria-pressed': String(doors.mode === m), title, on: { click: () => { doors.mode = m; if (compare.told()) quality?.regroup(); refresh(); } } }, label);
+    const mode = (label, m, title) => el('button', { type: 'button', 'data-k': `door-${m}`, 'aria-pressed': String(doors.mode === m), title, on: { click: () => { doors.mode = m; quality?.regroup(); refresh(); } } }, label);
     return [el('h2', {}, '自動ドア（中を歩く時）'),
       ...(doors.count ? [el('div', { className: 'sr-row', role: 'group', 'aria-label': '自動ドアの動き' }, mode('自動', 'auto', '近づくと開き、離れると閉まります'), mode('開けたまま', 'open', '歩いている間、すべて開けておきます'), mode('閉めたまま', 'closed', '歩いている間、すべて閉めておきます'),
         mode('シーンの姿', 'scene', '動かさず、シーンに保存された姿で出します')),
@@ -846,17 +860,23 @@ export function createShapeReview(host) {
   // How fine the room is drawn for someone who walks.
   function qualityRows() {
     if (!quality) return [];
-    const what = { light: 'これまでと同じ描き方です。', standard: 'つやと、家具の下や壁ぎわの陰を足します。', high: '「標準」に加え、丸いものを滑らかにし、ガラスに部屋を映します。映り込みは、動いている間はぼけ、止まると鮮明になります。' };
+    const what = { light: '光だけの、軽い描き方です。', standard: 'つやと、家具の影、壁ぎわの陰を足します。', high: '「標準」に加え、丸いものを滑らかにし、照明のまわりをほのかに光らせ、ガラスに部屋を映します。映り込みは、動いている間はぼけ、止まると鮮明になります。' };
     return [el('h2', {}, '画質（中を歩く時）'),
       el('div', { className: 'sr-row', role: 'group', 'aria-label': '画質' }, ...MODES.map(([m, label]) => el('button', { type: 'button', 'data-k': `quality-${m}`, 'aria-pressed': String(quality.mode === m), title: what[m], on: { click: () => { quality.choose(m); refresh(); } } }, label))),
       el('div', { className: 'sr-num' }, `${what[quality.mode]}${quality.mode !== 'light' && !inHand() ? '外から見る時・断面・VRでは「軽量」で描きます。' : ''}`)];
+  }
+  // Every colour as the file has it: to hold against a maker's sample, not to look at a room.
+  function colourRows() {
+    if (!uses('colours')) return [];
+    return [el('div', { className: 'sr-row', style: 'margin-top:6px' }, el('button', { type: 'button', 'data-k': 'colours', 'aria-pressed': String(view.colours), title: '光と陰を外し、ファイルに入っている色をそのまま出します', on: { click: () => { tint(!view.colours); refresh(); } } }, '色の確認')),
+      ...(view.colours ? [el('div', { className: 'sr-num' }, '光・陰・映り込み・発光を外し、ファイルの色をそのまま出しています。もう一度押すと戻ります。')] : [])];
   }
   // Shutters: up, down or away, without moving the eye.
   const shuttersNow = () => { const order = host.floors().map((f) => f.label); return shutters.all().sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level) || String(a.id ?? '').localeCompare(String(b.id ?? ''), 'ja', { numeric: true })); };
   function shutterRows() {
     const list = shuttersNow(); if (!list.length && !shutters.bad) return [];
     const now = shutters.now(); const down = shutters.canShut(); const without = down ? shutters.without() : 0;
-    const button = (label, state, more = {}) => el('button', { type: 'button', 'data-k': `shutter-${state}`, 'aria-pressed': String(now === state), ...more, on: { click: () => { shutters.set(state); extent = null; host.regrid(); if (compare.told()) quality?.regroup(); refresh(); } } }, label);
+    const button = (label, state, more = {}) => el('button', { type: 'button', 'data-k': `shutter-${state}`, 'aria-pressed': String(now === state), ...more, on: { click: () => { shutters.set(state); extent = null; host.regrid(); quality?.regroup(); refresh(); } } }, label);
     const name = (s) => `${s.level}　${s.id ?? '番号なし（まとめて）'}`;
     const kept = list.filter((s) => shutters.get(s.key)).flatMap((s) => [...s.frame, ...s.curtain].filter((d) => seen(d) && !shown(s.part, d)).map((d) => s.part.tags.unit(d))); // told to be there, but its category is off
     return [el('h2', {}, 'シャッター'),
@@ -957,9 +977,9 @@ export function createShapeReview(host) {
       el('div', { className: 'sr-row' }, ...views.map(([t, d]) => el('button', { type: 'button', on: { click: () => { walking = false; fit(d); refresh(); } } }, t))),
       el('div', { className: 'sr-row', role: 'group', 'aria-label': '見え方', style: 'margin-top:6px' }, ...[['遠近法', false], ['平行投影', true]].map(([t, flat]) => // walking is always in perspective
         el('button', { type: 'button', 'data-k': `p${Number(flat)}`, 'aria-pressed': String(flat === (orbit.flat && !walking)), disabled: walking, title: walking ? '「中を歩く」の間は遠近法です' : '', on: { click: () => { project(flat); refresh(); } } }, t))),
-      check('輪郭線', view.edges, (v) => { view.edges = v; }),
+      check('輪郭線', edged(), (v) => { view.edges = v; }),
       ...lookRows(),
-      ...qualityRows(), ...doorRows(), ...shutterRows(),
+      ...qualityRows(), ...colourRows(), ...doorRows(), ...shutterRows(),
       ...floorRows(),
       ...(plain() ? plainFloors(info.standard) : []),
       el('h2', {}, `${word()}（${members.length}部材）`),
@@ -1003,7 +1023,7 @@ export function createShapeReview(host) {
     // Once per frame, before it is drawn. eye: of whoever walks, in the world.
     step(dt, eye) {
       if (!on) return;
-      const h = inHand(); if (doors.due(h) || quality?.due(h && !host.toXr(), host.toXr() || host.xrActive())) refresh(); // VR began or ended, or the device is too slow
+      const h = inHand(); if (doors.due(h) || quality?.due(h && !host.toXr() && !view.colours, host.toXr() || host.xrActive())) refresh(); // VR began or ended, or the device is too slow
       const moved = doors.step(dt, eye); if (moved) quality?.touch();
       if (moved) for (const m of extra.children) { const o = m.userData.of; if (o && doors.has(o.userData)) { o.updateWorldMatrix(true, false); o.matrixWorld.decompose(m.position, m.quaternion, m.scale); } } // the marked member moves along
     },
@@ -1015,7 +1035,7 @@ export function createShapeReview(host) {
     get together() { return together; },
     single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; doors.mode = 'auto'; shutters.forget(); compare.release(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
+    anew() { fresh = true; if (view.colours) { tint(false); refresh(); } doors.mode = 'auto'; shutters.forget(); compare.release(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize() { place(); quality?.resize(); },
@@ -1039,7 +1059,7 @@ export function createShapeReview(host) {
       floors: (labels) => showFloors(labels && new Set(labels)), heavy: (labels) => heavy(weigh(new Set(labels))), limits: HEAVY,
       // drawn boxes in the model's mm: the picked member, the spaces
       boxes: () => extra.children.filter((o) => o.isMesh).map((o) => { const b = drawnBox(o); return { space: o.userData.space && o.userData.space.id, min: [b.min.x, -b.max.z, b.min.y].map((v) => v * 1000), max: [b.max.x, -b.min.z, b.max.y].map((v) => v * 1000) }; }),
-      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') { tags.regroup(); for (const c of v) for (const key of [c, markKey(c)]) tags.turn({ key, name: c, path: [] }, false); } else if (k === 'walking') walking = v; else view[k] = v; refresh(); },
+      set(o) { for (const [k, v] of Object.entries(o)) if (k === 'hidden') { tags.regroup(); for (const c of v) for (const key of [c, markKey(c)]) tags.turn({ key, name: c, path: [] }, false); } else if (k === 'walking') walking = v; else if (k === 'colours') tint(v); else view[k] = v; refresh(); },
       ray(from, to) { toWorld(from, ray.ray.origin); ray.ray.direction.copy(toWorld(to)).sub(ray.ray.origin).normalize(); ray.near = 0; ray.far = Infinity; const h = pickRay(); if (h) select(h); return h && { id: h.part.info.members[h.index].id, point_mm: [h.point.x * 1000, -h.point.z * 1000, h.point.y * 1000] }; },
       find: (t) => { const f = find(t); if (f) select(f); return !!f; }, pickAt, select, fit, orbit, place, camera, project,
     },
