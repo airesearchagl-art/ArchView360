@@ -38,7 +38,7 @@ const COARSE = 2.6e6;                 // pixels of the picture itself: only when
 const SHADE = { radius: 0.45, strength: 0.19, deep: 0.5, reach: 30 }; // m, -, how dark at most (twice: see lit), m
 const ROOM = { env: 0.25, metal: 2.4, sky: 1.05, ground: 2.14, top: 0.65 }; // the gloss, how much more of it on metal (that has no colour but what it mirrors), the light all round: from above, from below against that, and the one that throws the shadow
 const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, blur: 0.08, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m; m up or down; ms between two while something moves
-const GLOW = { least: 0.25, much: 1.4 };                  // how bright a face must shine, how much of it spreads
+const GLOW = { least: 0.25, much: 1.4, most: 0.22 };      // how bright a face must shine, how much of it spreads, and at most: near a large one, a shining ceiling or a screen
 const GLASS = { rough: 0.06, env: 2.4 };                   // clear, and the glb says nothing better than "matt"
 const RELIEF = 0.0012;                // m between the dark and the bright of a picture
 const STILL = 150;                    // ms without moving: one stands
@@ -114,7 +114,7 @@ const SHINES = `uniform sampler2D depth, map; uniform vec2 range, px; uniform ve
     gl_FragColor = vec4(min(color * (pictured ? texture2D(map, st).rgb : vec3(1.0)), vec3(1.0)), 1.0); }`;
 const SPREAD = `uniform sampler2D from; uniform vec2 px; varying vec2 at;
   void main() { vec4 s = vec4(0.0); float all = 0.0; for (int i = -6; i <= 6; i++) { float w = exp(-float(i * i) / 12.0); s += w * texture2D(from, at + float(i) * px); all += w; } gl_FragColor = s / all; }`;
-const SHED = 'uniform sampler2D near, wide; uniform float much; varying vec2 at; void main() { gl_FragColor = vec4(much * (0.5 * texture2D(near, at).rgb + 1.3 * texture2D(wide, at).rgb), 1.0); }';
+const SHED = 'uniform sampler2D near, wide; uniform float much, most; varying vec2 at; void main() { vec3 c = much * (0.5 * texture2D(near, at).rgb + 1.3 * texture2D(wide, at).rgb); float p = max(c.r, max(c.g, c.b)); gl_FragColor = vec4(c * min(1.0, most / max(p, 1e-4)), 1.0); }';
 
 // A plain lit room, seen from its middle, for the gloss: light panels on a pale ceiling, grey walls, a darker floor.
 function roomLight(renderer) {
@@ -166,7 +166,7 @@ export function createQuality(host) {
     if (fine.has(m)) return fine.get(m);
     const l = looks.get(m); if (!l) return m;
     const glass = l.see && !l.maps.roughnessMap; // clear: gloss, unless the glb says how much
-    const f = new THREE.MeshStandardMaterial({ color: m.color, map: m.map, side: m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, alphaTest: m.alphaTest, flatShading: m.flatShading,
+    const f = new THREE.MeshStandardMaterial({ color: m.color, map: m.map, side: m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, alphaTest: m.alphaTest,
       polygonOffset: m.polygonOffset, polygonOffsetFactor: m.polygonOffsetFactor, polygonOffsetUnits: m.polygonOffsetUnits,
       roughness: glass && l.rough === 1 ? GLASS.rough : l.rough, metalness: l.metal, ...l.maps, envMap: kit.room.texture, envMapIntensity: ROOM.env * (glass ? GLASS.env : 1 + ROOM.metal * l.metal) });
     if (l.emissive) { f.emissive.copy(l.emissive); f.emissiveIntensity = l.glow; }
@@ -323,7 +323,7 @@ export function createQuality(host) {
       for (const [from, to, x, y] of [[T.near, T.near2, 1, 0], [T.near2, T.near, 0, 1], [T.near, T.wide2, 3, 0], [T.wide2, T.wide, 0, 1.5]]) { s.from.value = from.texture; s.px.value.set(x / from.width, y / from.height); cover(kit.spread, to); }
     }
     if (!kit.lamps.any) return;
-    kit.shed ||= quad(SHED, { near: null, wide: null, much: GLOW.much }, { transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor });
+    kit.shed ||= quad(SHED, { near: null, wide: null, much: GLOW.much, most: GLOW.most }, { transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor });
     kit.shed.uniforms.near.value = kit.targets.near.texture; kit.shed.uniforms.wide.value = kit.targets.wide.texture; renderer.autoClear = false; cover(kit.shed, null);
   }
   function unlamp() { if (!kit) return; for (const m of kit.lamps?.mats || []) m.dispose(); kit.lamps = null; for (const k of ['near', 'near2', 'wide', 'wide2']) { kit.targets[k]?.dispose(); delete kit.targets[k]; } }
@@ -500,7 +500,8 @@ export function createQuality(host) {
     keep,
     parts(list) { parts = list; },
     images: () => new Set([...looks.values()].flatMap((l) => Object.values(l.maps)).filter(Boolean).map((t) => t.image)),
-    free() { free(); looks.forEach((l) => { for (const t of new Set(Object.values(l.maps))) if (t) { t.dispose(); t.image?.close?.(); } }); looks.clear(); parts = []; },
+    free(again) { free(); looks.forEach((l) => { for (const t of new Set(Object.values(l.maps))) if (t) { t.dispose(); if (!again) t.image?.close?.(); } }); // again: the same pictures are used once more, by a plain glb that is divided anew
+      looks.clear(); parts = []; },
     get mode() { return mode; },
     get now() { return now; },
     choose(m) { const again = (coarse || !glide) && m === now; coarse = false; glide = true; if (again || patient.has(`${m}?`)) patient.add(m); mode = m; if (again) this.resize(); try { localStorage.setItem(KEY, m); } catch { /* private mode */ } },

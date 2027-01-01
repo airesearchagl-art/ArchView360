@@ -184,7 +184,7 @@ export function createShapeReview(host) {
     const kind = map && src.transparent && src.opacity === 1 ? seeThrough(map) : src.transparent ? 'veil' : map && src.alphaTest > 0 ? 'cut' : 'none';
     const m = new THREE.MeshLambertMaterial({ color: src.color, map, side: THREE.DoubleSide, transparent: kind === 'veil' || kind === 'holes', opacity: src.opacity,
       depthWrite: kind !== 'veil', alphaTest: kind === 'holes' ? 0.02 : kind === 'cut' ? src.alphaTest : 0, clippingPlanes: active(),
-      polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4, flatShading: !!src.flatShading }); // flat: a mesh without normals
+      polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
     if (src.emissive) { m.emissive.copy(src.emissive); m.emissiveMap = src.emissiveMap || null; m.userData.glow = src.emissiveIntensity; m.emissiveIntensity = view.colours ? 0 : src.emissiveIntensity; } // a lamp shines
     m.userData.see = kind === 'veil';
     quality?.keep(src, m, kind === 'veil');
@@ -320,9 +320,16 @@ export function createShapeReview(host) {
     }
     for (const m of info.members) { const u = part.tags.unit(m); if (u.reference) tags.startOff(u); }
     root.traverse((o) => {
+      if (o.isMesh && !o.geometry.attributes.normal) flatten(o.geometry);
       if (o.isLight) o.layers.disableAll(); // the room is lit from here; what hangs below it stays
       if (o.isLineSegments) { o.material.dispose(); o.material = new THREE.LineBasicMaterial({ color: 0x20242b, transparent: true, opacity: 0.55 }); }
     });
+  }
+
+  // A mesh without normals: flat faces, as glTF asks for. The triangles keep their order, so the ranges hold.
+  function flatten(g) {
+    if (g.index) { const n = g.index.count; for (const [k, a] of Object.entries(g.toNonIndexed().attributes)) g.setAttribute(k, a); g.setIndex(new THREE.BufferAttribute(Uint32Array.from({ length: n }, (_, i) => i), 1)); }
+    g.computeVertexNormals();
   }
 
   // The members of which a node is ours to switch, with all of their nodes: a part that does not move counts too.
@@ -334,7 +341,7 @@ export function createShapeReview(host) {
 
   // The host is about to free the model.
   function detach() {
-    clearTimeout(capTimer); closeSpare(); quality?.free();
+    clearTimeout(capTimer); closeSpare(); quality?.free(plain());
     clear(extra); clear(caps); cuts = [null, null, null]; pictures.clear();
     for (const p of parts) p.root.traverse((o) => { if (o.isLineSegments) { o.geometry.dispose(); o.material.dispose(); } });
     parts = []; selected = null; taps = []; materials.clear(); extent = null; doors.clear(); shutters.clear(); compare.clear(); held.clear();
