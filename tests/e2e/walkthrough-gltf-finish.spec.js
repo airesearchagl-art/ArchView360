@@ -35,18 +35,31 @@ test('a groove between two battens is darker than they are; the battens keep the
     const p = await look(page, '桟', quality); // straight on: the groove is open to the eye
     for (const i of [7, 8, 9]) {
       const y = first + i * pitch; const on = p.bright([deep, y + wide / 2, 1500]); const groove = p.bright([2, y + (wide + pitch) / 2, 1500]); const next = p.bright([deep, y + pitch + wide / 2, 1500]);
-      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next), `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThanOrEqual(9); // of 765: the groove spreads a little over them at this small size
+      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next), `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThanOrEqual(6);
     }
   }
   expect(errors).toEqual([]);
 });
 
-test('a broad and deep groove is clearly darker than its battens from 4 m', async ({ page }) => {
+test('a broad and deep groove is clearly darker than its battens from 2, 4 and 5 m', async ({ page }) => {
   const errors = await open(page); const { first, pitch, wide, deep } = lib.BROAD;
-  for (const quality of ['標準', '高精細']) {
-    const p = await look(page, '広い桟', quality);
+  for (const quality of ['標準', '高精細']) for (const [scene, most] of [['広い桟を近くから', 0.85], ['広い桟', quality === '標準' ? 0.92 : 0.85], ['広い桟を遠くから', 0.93]]) {
+    if (quality === '標準' && most === 0.93) continue; // at this size a groove is one point of its shades from there
+    const p = await look(page, scene, quality);
     const list = [1, 2, 3].map((i) => { const y = first + i * pitch; return p.bright([5998, y + (wide + pitch) / 2, 1500]) / p.bright([6000 - deep, y + wide / 2, 1500]); });
-    expect(Math.max(...list), `${quality} ${list}`).toBeLessThan(quality === '標準' ? 0.92 : 0.85); expect(Math.min(...list), `${quality} ${list}`).toBeGreaterThan(0.4);
+    expect(Math.max(...list), `${quality} ${scene} ${list}`).toBeLessThan(most); expect(Math.min(...list), `${quality} ${scene} ${list}`).toBeGreaterThan(0.4);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('between pictures that hang side by side the wall is softly shaded, with no line in the middle', async ({ page }) => {
+  const errors = await open(page); const { y, z, side, gap } = lib.PICTURES;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, '額', quality); const open1 = p.bright([6000, y - 250, z + side]);
+    for (const at of [(a) => [6000, y + side + a, z + side / 2], (a) => [6000, y + side / 2, z + side + a]]) {
+      const [l, c, r] = [[18, 22, 26], [36, 40, 44], [54, 58, 62]].map((q) => q.reduce((m, a) => m + p.bright(at(a)) / open1 / 3, 0));
+      expect(c, `${quality} ${l} ${c} ${r}`).toBeGreaterThan(0.85); expect((l + r) / 2 - c, `${quality} ${l} ${c} ${r}`).toBeLessThan(0.05);
+    }
   }
   expect(errors).toEqual([]);
 });
