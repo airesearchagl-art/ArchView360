@@ -35,10 +35,10 @@ const SPEC = {
   high: { scale: 1, pixels: 4.2e6, samples: 24, shadow: 2048 },
 };
 const COARSE = 2.6e6;                 // pixels of the picture itself: only when `standard` is too slow at its full size
-const SHADE = { radius: 0.45, strength: 0.19, deep: 0.5, reach: 30 }; // m, -, how dark at most, m
+const SHADE = { radius: 0.45, strength: 0.19, deep: 0.5, reach: 30 }; // m, -, how dark at most (twice: see lit), m
 const ROOM = { env: 0.25, metal: 2.4, sky: 1.05, ground: 2.14, top: 0.65 }; // the gloss, how much more of it on metal (that has no colour but what it mirrors), the light all round: from above, from below against that, and the one that throws the shadow
 const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, blur: 0.08, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m; m up or down; ms between two while something moves
-const GLOW = { least: 0.25, much: 0.3 };                  // how bright a face must shine, how much of it spreads
+const GLOW = { least: 0.25, much: 1.4 };                  // how bright a face must shine, how much of it spreads
 const GLASS = { rough: 0.06, env: 2.4 };                   // clear, and the glb says nothing better than "matt"
 const RELIEF = 0.0012;                // m between the dark and the bright of a picture
 const STILL = 150;                    // ms without moving: one stands
@@ -166,7 +166,7 @@ export function createQuality(host) {
     if (fine.has(m)) return fine.get(m);
     const l = looks.get(m); if (!l) return m;
     const glass = l.see && !l.maps.roughnessMap; // clear: gloss, unless the glb says how much
-    const f = new THREE.MeshStandardMaterial({ color: m.color, map: m.map, side: m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, alphaTest: m.alphaTest,
+    const f = new THREE.MeshStandardMaterial({ color: m.color, map: m.map, side: m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, alphaTest: m.alphaTest, flatShading: m.flatShading,
       polygonOffset: m.polygonOffset, polygonOffsetFactor: m.polygonOffsetFactor, polygonOffsetUnits: m.polygonOffsetUnits,
       roughness: glass && l.rough === 1 ? GLASS.rough : l.rough, metalness: l.metal, ...l.maps, envMap: kit.room.texture, envMapIntensity: ROOM.env * (glass ? GLASS.env : 1 + ROOM.metal * l.metal) });
     if (l.emissive) { f.emissive.copy(l.emissive); f.emissiveIntensity = l.glow; }
@@ -205,7 +205,7 @@ export function createQuality(host) {
     const l = kit?.top; renderer.shadowMap.enabled = on; for (const o of meshes()) if (o.isMesh) { o.castShadow = on && ![].concat(o.material).some((m) => m.transparent || m.alphaTest > 0); o.receiveShadow = on; }
     if (!on) { if (l) { scene.remove(l, l.target); l.shadow.map?.dispose(); l.shadow.map = null; } return; }
     renderer.shadowMap.type = THREE.PCFShadowMap; renderer.shadowMap.autoUpdate = false; scene.add(l, l.target); l.layers.enable(SEEN);
-    if (l.shadow.mapSize.x !== px) { l.shadow.map?.dispose(); l.shadow.map = null; l.shadow.mapSize.set(px, px); }
+    if (l.shadow.mapSize.x !== px) { l.shadow.map?.dispose(); l.shadow.map = null; l.shadow.mapSize.set(px, px); l.shadow.radius = SHADOW.blur * px / SHADOW.area; }
     l.userData.at = null; throws = true;
   }
   function throwShadow(cam, t) {

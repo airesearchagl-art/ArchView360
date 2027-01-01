@@ -1600,7 +1600,7 @@ renderer.setAnimationLoop(() => {
   updateStats(dt);
 });
 
-debug.looks = () => { const m = new Set(); model?.traverse((o) => { if (o.isMesh) m.add(o.material); }); return [...m].map((x) => ({ picture: !!x.map, transparent: x.transparent, alphaTest: x.alphaTest, depthWrite: x.depthWrite })); };
+debug.looks = () => { const m = new Set(); model?.traverse((o) => { if (o.isMesh) m.add(o.material); }); return [...m].map((x) => ({ picture: !!x.map, transparent: x.transparent, alphaTest: x.alphaTest, depthWrite: x.depthWrite, ...(x.emissive && x.emissive.getHex() ? { shines: x.emissiveIntensity } : {}) })); };
 debug.memory = () => ({ ...renderer.info.memory, programs: renderer.info.programs.length });
 debug.pose = () => currentPose();
 debug.eyeHeight = () => lift.position.y + camera.position.y; // eye above the floor the rig stands on

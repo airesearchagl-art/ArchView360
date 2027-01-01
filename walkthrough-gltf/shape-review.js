@@ -184,7 +184,7 @@ export function createShapeReview(host) {
     const kind = map && src.transparent && src.opacity === 1 ? seeThrough(map) : src.transparent ? 'veil' : map && src.alphaTest > 0 ? 'cut' : 'none';
     const m = new THREE.MeshLambertMaterial({ color: src.color, map, side: THREE.DoubleSide, transparent: kind === 'veil' || kind === 'holes', opacity: src.opacity,
       depthWrite: kind !== 'veil', alphaTest: kind === 'holes' ? 0.02 : kind === 'cut' ? src.alphaTest : 0, clippingPlanes: active(),
-      polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4 });
+      polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 4, flatShading: !!src.flatShading }); // flat: a mesh without normals
     if (src.emissive) { m.emissive.copy(src.emissive); m.emissiveMap = src.emissiveMap || null; m.userData.glow = src.emissiveIntensity; m.emissiveIntensity = view.colours ? 0 : src.emissiveIntensity; } // a lamp shines
     m.userData.see = kind === 'veil';
     quality?.keep(src, m, kind === 'veil');
@@ -1028,7 +1028,7 @@ export function createShapeReview(host) {
     get together() { return together; },
     single() { picked = null; together = null; refit = true; posed = false; }, // a floor button: that floor alone
     preset(labels) { picked = null; together = labels.length > 1 ? new Set(labels) : null; refit = true; }, // these together, at the next load
-    anew() { fresh = true; view.colours = false; doors.mode = 'auto'; shutters.forget(); compare.release(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
+    anew() { fresh = true; if (view.colours) { tint(false); refresh(); } doors.mode = 'auto'; shutters.forget(); compare.release(); tags.forget(); view.section = [null, null, null]; view.flip = [false, false, false]; at = 0; sceneNow = -1; posed = false; orbit.flat = false; this.leave(); }, // other files are opened
     leave() { drawScenes(host.sceneBar, [], -1, goScene); },
     limits: HEAVY,
     resize() { place(); quality?.resize(); },

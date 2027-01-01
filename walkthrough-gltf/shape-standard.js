@@ -22,6 +22,7 @@ import * as THREE from 'three';
 import { readCompare, rulesOf } from './shape-compare.js';
 
 const LIMIT = { triangles: 6e6, edges: 1.5e6, categories: 60 };
+const STRENGTH = 'KHR_materials_emissive_strength';
 const SPEC_GLOSS = 'KHR_materials_pbrSpecularGlossiness'; // SketchUp 2026 writes it; three.js no longer reads it
 const CREASE = 0.94;            // faces that meet at more than about 20 degrees get a line
 const NO_NAME = '名前なし';
@@ -201,9 +202,10 @@ function materialsOf(json) {
     const old = m.extensions && m.extensions[SPEC_GLOSS]; const p = m.pbrMetallicRoughness || {};
     const colour = (old ? old.diffuseFactor : p.baseColorFactor) || [1, 1, 1, 1];
     const map = (old && old.diffuseTexture) || p.baseColorTexture;
+    const shine = (m.emissiveFactor || []).some((x) => x > 0) ? { emissiveFactor: m.emissiveFactor, ...(m.emissiveTexture ? { emissiveTexture: m.emissiveTexture } : {}), ...(m.extensions?.[STRENGTH] ? { extensions: { [STRENGTH]: m.extensions[STRENGTH] } } : {}) } : null; // a lamp
     // SketchUp shows a picture as clear as its pixels are, whatever the file says: "MASK" (cut out
     // where less than half solid) or nothing at all. BLEND: the shape review looks at the pixels.
-    return { colour: [...colour, 1].slice(0, 4), map, ...(own && map ? { alphaMode: 'BLEND' } : { alphaMode: m.alphaMode, alphaCutoff: m.alphaCutoff }) };
+    return { colour: [...colour, 1].slice(0, 4), map, ...(shine ? { shine } : {}), ...(own && map ? { alphaMode: 'BLEND' } : { alphaMode: m.alphaMode, alphaCutoff: m.alphaCutoff }) };
   });
   const screen = own && screenColours(plain.map((p) => p.colour));
   const names = new Map(); const key = plain.map((p) => JSON.stringify(p));
@@ -218,7 +220,7 @@ function materialsOf(json) {
       const [r, g, b, a] = p.colour;
       const c = p.map && own ? [1, 1, 1] : screen ? [r, g, b].map(lin) : [r, g, b]; // SketchUp shows a picture without tinting it
       unique.set(k, defs.length); label.push(/^default_face_material$/i.test(shown) || !shown ? '材質なし' : shown);
-      defs.push({ pbrMetallicRoughness: { baseColorFactor: [...c, a], metallicFactor: 0, roughnessFactor: 1, ...(p.map ? { baseColorTexture: p.map } : {}) },
+      defs.push({ pbrMetallicRoughness: { baseColorFactor: [...c, a], metallicFactor: 0, roughnessFactor: 1, ...(p.map ? { baseColorTexture: p.map } : {}) }, ...p.shine,
         ...(p.alphaMode && p.alphaMode !== 'OPAQUE' ? { alphaMode: p.alphaMode, ...(p.alphaCutoff !== undefined ? { alphaCutoff: p.alphaCutoff } : {}) } : a < 0.999 ? { alphaMode: 'BLEND' } : {}) });
     }
     return unique.get(k);
@@ -239,7 +241,7 @@ async function loadMaterials(json, buffer, read, defs, parse) {
   });
   const small = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [] }], materials: [...defs, { pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.8, 1], metallicFactor: 0 } }],
     images, textures: (json.textures || []).map(({ name, ...t }) => t), samplers: json.samplers || [], bufferViews: views, buffers: [{ byteLength: size }],
-    extensionsUsed: (json.extensionsUsed || []).filter((x) => x.startsWith('KHR_texture')) };
+    extensionsUsed: (json.extensionsUsed || []).filter((x) => x.startsWith('KHR_texture') || x === STRENGTH) };
   for (const k of ['images', 'textures', 'samplers', 'bufferViews', 'extensionsUsed']) if (!small[k].length) delete small[k];
   if (!size) delete small.buffers;
   let text = new TextEncoder().encode(JSON.stringify(small)); text = Uint8Array.from([...text, ...new Array((4 - (text.length % 4)) % 4).fill(32)]);
@@ -463,7 +465,7 @@ export async function readStandard(buffer, { name = '', parse } = {}) {
     const drawn = mine.reduce((s, p) => s + p.triangles, 0); const withLines = drawn <= LIMIT.edges;
     const groups = new Map(); const lineGroups = new Map();
     const members = mine.map((p, index) => {
-      const by = new Map(); for (const q of prims(p)) { const m = q.material === undefined ? none : mats.of[q.material]; const uv = q.attributes.TEXCOORD_0 !== undefined && !!materials[m].map; const k = `${p.category}\n${m}\n${uv}`; if (!by.has(k)) by.set(k, []); by.get(k).push(q); }
+      const by = new Map(); for (const q of prims(p)) { const m = q.material === undefined ? none : mats.of[q.material]; const uv = q.attributes.TEXCOORD_0 !== undefined && !!(materials[m].map || materials[m].emissiveMap); const k = `${p.category}\n${m}\n${uv}`; if (!by.has(k)) by.set(k, []); by.get(k).push(q); }
       for (const [k, list] of by) {
         if (!groups.has(k)) groups.set(k, { category: p.category, material: materials[Number(k.split('\n')[1])], uv: k.endsWith('true'), items: [], vertices: 0, corners: 0 });
         const g = groups.get(k); g.items.push({ index, part: p, list });

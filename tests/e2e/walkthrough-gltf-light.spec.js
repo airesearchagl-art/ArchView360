@@ -65,28 +65,44 @@ test('the light of the room: a white ceiling is light, no colour is bent, nothin
 });
 
 test('a lamp shines in every way of drawing; a little of it spreads in the finest', async ({ page }) => {
-  for (const strength of [null, 1, 4]) {
+  const beside = {}; for (const strength of [null, 1, 4]) {
     const errors = await open(page, { strength });
     for (const quality of strength === 1 ? [null, '標準', '高精細'] : [null, '高精細']) {
       const at = await look(page, '照明', quality); if (quality) await frames(page, 4); const c = (await colours(page, [at(await middle(page, 'LF'))]))[0];
       if (strength === null) expect(Math.min(...c)).toBeLessThan(234); else expect(Math.min(...c), `${strength} ${quality} ${c}`).toBeGreaterThan(235);
+      if (strength && quality) { expect(c[0], `${c}`).toBeLessThan(255); expect(c[0] - c[2], `${c}`).toBeGreaterThan(4); } // eased, not cut off: still a warm white
+      if (quality === '高精細') [beside[strength ?? 0]] = await colours(page, [at([4800, 2900, 3000])]); // the ceiling next to it
       const q = await page.evaluate(() => window.__gw.review.quality()); expect(q.lamps).toBe(quality === '高精細' && strength !== null ? 1 : 0);
     }
     expect(errors).toEqual([]);
   }
+  expect(sum(beside[1]), JSON.stringify(beside)).toBeGreaterThan(sum(beside[0]) + 5);
+  // a plain glb has lamps too
+  await page.goto('/walkthrough-gltf.html'); await page.waitForFunction(() => window.__gw && window.__gw.ready);
+  await page.setInputFiles('#gw-input', { name: 'plain_1F.glb', mimeType: 'model/gltf-binary', buffer: lib.lightGlb({ strength: 4, marked: false }) }); await settled(page);
+  await page.evaluate(() => { window.__gw.loaded = false; }); await page.getByLabel('開き方').selectOption('shape'); await settled(page);
+  expect(await page.evaluate(() => [window.__gw.kind, window.__gw.looks().filter((m) => m.shines).map((m) => m.shines)])).toEqual(['standard', [4]]);
 });
 
 test('the finer ways: a soft shadow under the table, no outlines until someone asks; all of it gone afterwards', async ({ page }) => {
   const errors = await open(page); const lines = page.getByLabel('輪郭線'); await expect(lines).toBeChecked();
   const q = () => page.evaluate(() => window.__gw.review.quality());
+  const spots = [[4800, 1400, 0], [4800, 2250, 0]]; const light = async () => { const at = await look(page, '机'); return colours(page, spots.map(at)); }; const first = await light(); expect(first[0]).toEqual(first[1]);
   for (const [quality, size] of [['標準', 1024], ['高精細', 2048]]) {
-    const at = await look(page, '机', quality); const [under, beside] = await colours(page, [at([4800, 1400, 0]), at([4800, 2250, 0])]);
+    const at = await look(page, '机', quality); const [under, beside] = await colours(page, spots.map(at));
     expect(sum(under), `${quality} ${under} ${beside}`).toBeLessThan(sum(beside) * 0.93); expect(sum(under)).toBeGreaterThan(sum(beside) * 0.5);
     expect((await q()).shadow).toBe(size); await expect(lines).not.toBeChecked();
+    if (quality === '標準') { // the table goes, and its shadow with it
+      await page.evaluate(() => window.__gw.review.set({ hidden: ['家具'] })); await frames(page, 6); const [free, far] = await colours(page, spots.map(at)); expect(Math.abs(free[0] - far[0]), `${free} ${far}`).toBeLessThanOrEqual(2);
+      await page.evaluate(() => window.__gw.review.set({ hidden: [] }));
+    }
+  }
+  { // shades where two walls meet, none in the middle of one
+    const at = await look(page, '天井', '高精細'); const [corner, open1] = await colours(page, [at([2700, 5960, 3000]), at([2700, 4700, 3000])]); expect(sum(corner), `${corner} ${open1}`).toBeLessThan(sum(open1) * 0.95);
   }
   await lines.check(); await button(page, '標準').click(); await expect(lines).toBeChecked(); // said by hand: stays
   await button(page, '軽量').click(); await frames(page); expect(await q()).toMatchObject({ now: 'light', shadow: 0, targets: 0, lamps: 0 }); await expect(lines).toBeChecked();
-  const at = await look(page, '机'); const [under, beside] = await colours(page, [at([4800, 1400, 0]), at([4800, 2250, 0])]); expect(under).toEqual(beside);
+  expect(await light()).toEqual(first); // lit as it was
   expect(errors).toEqual([]);
 });
 
