@@ -69,6 +69,18 @@ test('between pictures that hang side by side the wall is softly shaded, with no
   expect(errors).toEqual([]);
 });
 
+test('where the joints of a wall of panels cross there is no ring and no star', async ({ page }) => {
+  const errors = await open(page); const { y, z, side, gap, deep } = lib.PANELS; const mid = side + gap / 2;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, 'パネル', quality); const face = p.bright([deep, y + side / 2, z + side / 2]);
+    for (const [a, b] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { // from the crossing outwards, in the middle of a joint: it only gets darker, for the crossing is more open
+      const line = [...Array(30)].map((_, i) => p.bright([0, y + mid + a * i * 10, z + mid + b * i * 10]) / face); let least = 1e9; const rise = line.map((v) => { least = Math.min(least, v); return v - least; });
+      expect(line[29], `${quality} ${line}`).toBeLessThan(0.75); expect(Math.max(...rise), `${quality} ${line}`).toBeLessThan(0.04);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
 test('a wall behind rods is at most softly shaded; a hollow in a wall and the corners of a frame are no grooves', async ({ page }) => {
   const errors = await open(page); const { y, radius, half } = lib.NICHE;
   for (const quality of ['標準', '高精細']) {
