@@ -18,8 +18,9 @@
 //
 // Shades: the depth of what is solid and the way it faces, drawn first, tell where a point is hemmed in
 // (scalable ambient obscurance, McGuire et al. 2012), twice: widely and faintly for the room, narrowly for grooves and
-// joints. Each point of a face takes the shade of its own depth, so none leaks over an edge. Drawn new whenever the eye or a door moves, so a door
-// leaves no shade behind. They take from the light of the room only: what shines, and glass, stay as they are.
+// joints. Each point of a face takes the shade of its own depth, so none leaks over an edge. Drawn new whenever the
+// eye or a door moves, so a door leaves no shade behind. They take from the light of the room only: what shines, and
+// glass, stay as they are.
 //
 // Shadow: one light from straight above, seen by nothing higher than a door, so that walls, beams and
 // ceilings throw none. It is drawn when something comes, goes or moves, or the eye gets far, not per picture.
@@ -112,12 +113,12 @@ const SOFTEN = `${NEARNESS}
 const SHADED = `${NEARNESS.replaceAll('REACH', SHADE.reach.toFixed(1))}
   uniform sampler2D shades; uniform vec2 shadesPx; uniform float shaded;
   float shadeAt(float z) {
-    if (z > ${SHADE.reach.toFixed(1)}) return 1.0;
+    float slack = 0.01 + 0.006 * z + 1.5 * fwidth(z); if (z > ${SHADE.reach.toFixed(1)}) return 1.0;
     ivec2 most = textureSize(shades, 0) - 1; vec2 p = gl_FragCoord.xy * shadesPx * vec2(most + 1) - 0.5; ivec2 o = ivec2(floor(p + 0.01)); vec2 f = clamp(p - vec2(o), 0.0, 1.0);
-    float slack = 0.01 + 0.006 * z + 1.5 * fwidth(z); float sum = 0.0, all = 0.0;
+    float sum = 0.0, all = 0.0;
     for (int i = 0; i < 4; i++) {
       ivec2 k = ivec2(i & 1, i >> 1); float w = (k.x == 1 ? f.x : 1.0 - f.x) * (k.y == 1 ? f.y : 1.0 - f.y); if (w < 0.02) continue;
-      vec4 s = texelFetch(shades, min(o + k, most), 0); if (abs(read(s.zw) - z) < slack) { sum += w * s.x * s.y; all += w; }
+      vec4 s = texelFetch(shades, clamp(o + k, ivec2(0), most), 0); if (abs(read(s.zw) - z) < slack) { sum += w * s.x * s.y; all += w; }
     }
     if (all > 0.0) return sum / all;
     o = ivec2(floor(p + 0.5)); float best = 3.0 * slack; sum = 1.0;
@@ -168,9 +169,7 @@ export function createQuality(host) {
   let now = 'light';                  // what is drawn: the mode while someone walks, else light
   let parts = [];
   const looks = new Map();            // light material -> what the glb says beyond it (rough, metal, maps)
-  const fine = new Map();             // light material -> the other one; a second one (`front`) for panes of glass, see ofPanes
-  const front = new Map();
-  const made = () => [...fine.values(), ...front.values()];
+  const fine = new Map();             // light material -> the other one
   let kit = null;                     // everything else that is made: freed together
   let trouble = null;                 // said by the graphics card while drawing
   let mirrors = null;                 // the planes of the glass, once they are needed
@@ -196,55 +195,58 @@ export function createQuality(host) {
     looks.set(m, { see, rough: std ? src.roughness : 1, metal: std ? src.metalness : 0, emissive: src.emissive?.clone(), glow: src.emissiveIntensity ?? 1, normalScale: src.normalScale?.clone(), aoMapIntensity: src.aoMapIntensity,
       maps: std ? Object.fromEntries(['roughnessMap', 'metalnessMap', 'normalMap', 'aoMap', 'emissiveMap'].map((k) => [k, src[k] || null])) : {} });
   }
-  function finer(m, once = false) {
-    const kept = once ? front : fine; if (kept.has(m)) return kept.get(m);
+  function finer(m) {
+    if (fine.has(m)) return fine.get(m);
     const l = looks.get(m); if (!l) return m;
     const glass = l.see && !l.maps.roughnessMap; // clear: gloss, unless the glb says how much
-    const f = new THREE.MeshStandardMaterial({ color: m.color, map: m.map, side: once ? THREE.FrontSide : m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, alphaTest: m.alphaTest,
+    const f = new THREE.MeshStandardMaterial({ color: m.color, map: m.map, side: m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, alphaTest: m.alphaTest,
       polygonOffset: m.polygonOffset, polygonOffsetFactor: m.polygonOffsetFactor, polygonOffsetUnits: m.polygonOffsetUnits,
       roughness: glass && l.rough === 1 ? GLASS.rough : l.rough, metalness: l.metal, ...l.maps, envMap: kit.room.texture, envMapIntensity: ROOM.env * (glass ? GLASS.env : 1 + ROOM.metal * l.metal) });
     if (l.emissive) { f.emissive.copy(l.emissive); f.emissiveIntensity = l.glow; }
     if (l.maps.normalMap && l.normalScale) f.normalScale.copy(l.normalScale);
     if (l.maps.aoMap) f.aoMapIntensity = l.aoMapIntensity;
     f.onBeforeCompile = lit; if (!l.see && !m.transparent) f.defines.SHADED = '';
+    if (l.see) f.defines.PANE = ''; f.defaultAttributeValues = { round4: [0, 0, 0, 0], pane: [0] };
     f.defines.ROUND = ''; // from the start: a mesh without round4 reads 0 there, and nothing is put together anew on the way
     f.userData.see = m.userData.see; f.userData.relief = !!m.map && !l.maps.normalMap && !l.see && !m.transparent && !m.alphaTest;
-    kept.set(m, f); return f;
+    fine.set(m, f); return f;
   }
   // A pane of glass is a solid: a face towards the eye and one behind it. With both drawn its colour counts twice, and
-  // a pale green becomes a dark one. So of such a pane only the faces towards the eye are drawn; a single face is, from
-  // both sides. It is a pane where nearly all of its area has as much facing the other way, a little behind it.
-  const thin = new WeakMap();         // geometry -> is it made of panes
-  function ofPanes(o) {
-    const g = o.geometry; if (thin.has(g)) return thin.get(g); let is = false; const idx = g.index; const pos = g.attributes.position;
-    if (idx && idx.count / 3 <= MIRROR.triangles) {
-      const size = o.getWorldScale(new THREE.Vector3()).toArray().reduce((s, v) => s + Math.abs(v) / 3, 0); const [a, b, c, n] = [0, 1, 2, 3].map(() => new THREE.Vector3()); const faces = new Map(); let all = 0; let paired = 0;
-      for (let i = 0; i + 2 < idx.count; i += 3) {
-        [a, b, c].forEach((v, k) => v.fromBufferAttribute(pos, idx.getX(i + k))); n.subVectors(b, a).cross(c.clone().sub(a)); const area = n.length() / 2; if (!(area > 0)) continue; n.divideScalar(area * 2);
+  // a pale green becomes a dark one. So the corners of such faces are marked, and a marked face is left out where it is
+  // seen from behind. It is one when its member has as much facing the other way, a little behind it. Single sheets and
+  // blocks are not marked: they are drawn from both sides.
+  const searched = new WeakSet();      // geometries that were looked at
+  function panes(o) {
+    const g = o.geometry; if (searched.has(g)) return; searched.add(g); const idx = g.index; const pos = g.attributes.position; if (!idx || idx.count / 3 > MIRROR.triangles) return;
+    const size = o.getWorldScale(new THREE.Vector3()).toArray().reduce((s, v) => s + Math.abs(v) / 3, 0); const [a, b, c, n, m] = [0, 1, 2, 3, 4].map(() => new THREE.Vector3()); let mark = null;
+    for (const [, start, count] of o.userData.ranges || [[0, 0, idx.count]]) {
+      const faces = new Map(); // which way -> how far along it -> the area there, and its triangles
+      for (let i = start; i + 2 < start + count; i += 3) {
+        [a, b, c].forEach((v, k) => v.fromBufferAttribute(pos, idx.getX(i + k))); n.subVectors(b, a).cross(m.subVectors(c, a)); const area = n.length() / 2; if (!(area > 0)) continue; n.divideScalar(area * 2);
         const way = n.toArray().map((v) => Math.round(v * 100) + 0).join(); if (!faces.has(way)) faces.set(way, { back: n.toArray().map((v) => Math.round(-v * 100) + 0).join(), at: new Map() });
-        const at = faces.get(way).at; const k = Math.round(n.dot(a) * size * 2000); at.set(k, (at.get(k) || 0) + area); all += area;
+        const at = faces.get(way).at; const k = Math.round(n.dot(a) * size * 2000); if (!at.has(k)) at.set(k, { area: 0, list: [] }); const f = at.get(k); f.area += area; f.list.push(i);
       }
-      for (const { back, at } of faces.values()) { const other = [...(faces.get(back)?.at || [])]; for (const [k, area] of at) if (other.some(([j, much]) => { const d = (k + j) / 2000; return d > 0.0005 && d < PANE && Math.abs(much - area) < 0.1 * area; })) paired += area; }
-      is = paired > 0.9 * all;
+      for (const { back, at } of faces.values()) { const other = [...(faces.get(back)?.at || [])]; for (const [k, f] of at) if (other.some(([j, q]) => { const d = (k + j) / 2000; return d > 0.0005 && d < PANE && Math.abs(q.area - f.area) < 0.1 * f.area; })) { mark ||= new Uint8Array(pos.count); for (const i of f.list) for (const q of [0, 1, 2]) mark[idx.getX(i + q)] = 1; } }
     }
-    thin.set(g, is); return is;
+    if (mark) g.setAttribute('pane', new THREE.BufferAttribute(mark, 1));
   }
   // The shades take from the light all round, not from what shines; and what is too bright is eased.
   const shade = { shades: { value: null }, shadesPx: { value: new THREE.Vector2() }, shaded: { value: 0 } };
   function lit(s) {
     roundly(s); Object.assign(s.uniforms, shade);
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\n#ifdef SHADED\n${SHADED}\n#endif`)
+    s.fragmentShader = s.fragmentShader.replace('#include <clipping_planes_fragment>', '#ifdef PANE\nbool behind = !gl_FrontFacing;\n#ifdef FLIP_SIDED\nbehind = !behind;\n#endif\nif (vPane > 0.99 && behind) discard;\n#endif\n#include <clipping_planes_fragment>')
+      .replace('#include <common>', `#include <common>\n#ifdef PANE\nvarying float vPane;\n#endif\n#ifdef SHADED\n${SHADED}\n#endif`)
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>\n#ifdef SHADED\nif (shaded > 0.5) { float a = shadeAt(vViewPosition.z);\n#if NUM_DIR_LIGHTS > 0\nvec3 top = directionalLights[0].color * saturate(dot(geometryNormal, directionalLights[0].direction)) * BRDF_Lambert(material.diffuseColor); float full = top.r + top.g + top.b;\nif (full > 1e-4) a *= 1.0 - ${UNDER} * saturate(dot(geometryNormal, directionalLights[0].direction)) * (1.0 - min(1.0, dot(reflectedLight.directDiffuse, vec3(1.0)) / full)); // what keeps the light from above away keeps some of the rest away too\n#endif\n reflectedLight.indirectDiffuse *= a; reflectedLight.indirectSpecular *= a; }\n#endif`)
       .replace('#include <tonemapping_fragment>', EASE);
   }
   // Lit by the second normals where a mesh has them and they are not 0.
-  function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
+  function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#ifdef PANE\nattribute float pane; varying float vPane;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef PANE\nvPane = pane;\n#endif\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
   const meshes = function* () { for (const p of parts) { const list = []; p.root.traverse((o) => { if (o.isMesh || o.isLineSegments) list.push(o); }); yield* list; } };
   const each = (material, f) => (Array.isArray(material) ? material.map(f) : f(material));
   const back = new Map();             // the finer one -> the light one
   function change(on) {
     for (const o of meshes()) {
-      if (o.isMesh) o.material = on ? each(o.material, (m) => { const f = finer(m, m.userData.see && m.side === THREE.DoubleSide && !Array.isArray(o.material) && ofPanes(o)); if (f !== m) back.set(f, m); return f; }) : each(o.material, (m) => back.get(m) || m);
+      if (o.isMesh) o.material = on ? each(o.material, (m) => { if (m.userData.see) panes(o); const f = finer(m); if (f !== m) back.set(f, m); return f; }) : each(o.material, (m) => back.get(m) || m);
       const see = o.isMesh && [].concat(o.material).some((m) => m.transparent); const holes = o.isMesh && [].concat(o.material).some((m) => m.alphaTest > 0);
       for (const [layer, is] of [[SOLID, o.isMesh && !see && !holes], [SEEN, !see]]) if (on && is) o.layers.enable(layer); else o.layers.disable(layer);
     }
@@ -271,7 +273,7 @@ export function createQuality(host) {
     throws = false; thrown = t; renderer.shadowMap.needsUpdate = true;
   }
   // Relief: only in `high`.
-  function relief(on) { for (const f of made()) if (f.userData.relief && !!f.bumpMap !== on) { f.bumpMap = on ? f.map : null; f.bumpScale = RELIEF; f.needsUpdate = true; } }
+  function relief(on) { for (const f of fine.values()) if (f.userData.relief && !!f.bumpMap !== on) { f.bumpMap = on ? f.map : null; f.bumpScale = RELIEF; f.needsUpdate = true; } }
   // Round things: only in `high`. A little of it with each picture, so that nobody waits.
   function* rounding() {
     const by = new Map(); for (const o of meshes()) if (o.isMesh && o.geometry.index) { if (!by.has(o.geometry)) by.set(o.geometry, []); by.get(o.geometry).push(o); }
@@ -293,7 +295,7 @@ export function createQuality(host) {
   function sharpen(on) {
     if (!ext) return;
     const set = (t, v) => { const id = renderer.properties.get(t).__webglTexture; if (!id) return false; renderer.state.bindTexture(gl.TEXTURE_2D, id); gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, v); return true; };
-    if (on) { const most = Math.min(8, renderer.capabilities.getMaxAnisotropy()); for (const m of made()) if (m.map && m.map.isTexture && !sharp.has(m.map) && set(m.map, most)) sharp.add(m.map); } else { for (const t of sharp) set(t, t.anisotropy); sharp.clear(); }
+    if (on) { const most = Math.min(8, renderer.capabilities.getMaxAnisotropy()); for (const m of fine.values()) if (m.map && m.map.isTexture && !sharp.has(m.map) && set(m.map, most)) sharp.add(m.map); } else { for (const t of sharp) set(t, t.anisotropy); sharp.clear(); }
   }
 
   // ---- what is drawn beside the picture itself
@@ -311,7 +313,7 @@ export function createQuality(host) {
     kit.solid = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false }); kit.facing = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide, blending: THREE.NoBlending }); kit.eye = new THREE.PerspectiveCamera(); kit.eye.matrixAutoUpdate = false; kit.eye.matrixWorldAutoUpdate = false;
     kit.made.push(kit.solid, kit.facing);
     const top = kit.top = new THREE.DirectionalLight(0xffffff, ROOM.top); top.castShadow = true; const half = SHADOW.area / 2; // straight down; `height` is where its view begins
-    top.shadow.camera.up.set(0, 0, -1); Object.assign(top.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 0, far: SHADOW.height + SHADOW.below }); top.shadow.camera.updateProjectionMatrix(); top.shadow.bias = -0.0008; top.shadow.normalBias = 0.02;
+    top.shadow.camera.up.set(0, 0, -1); Object.assign(top.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 0, far: SHADOW.height + SHADOW.below }); top.shadow.camera.updateProjectionMatrix(); top.shadow.bias = -0.0008; top.shadow.normalBias = 0.055;
   }
   function shaders(spec) {
     if (kit.spec === spec) return; kit.spec = spec; for (const k of ['shades', 'soften']) kit[k]?.dispose();
@@ -532,7 +534,7 @@ export function createQuality(host) {
     if (ratio !== null) { const r = ratio; ratio = null; if (Math.abs(renderer.getPixelRatio() - r) > 1e-3) renderer.setPixelRatio(r); }
   }
   function free() {
-    off(); unround(); frost.clear(); aim = null; for (const f of made()) { f.map = f.bumpMap = null; f.dispose(); } fine.clear(); front.clear(); back.clear();
+    off(); unround(); frost.clear(); aim = null; for (const f of fine.values()) { f.map = f.bumpMap = null; f.dispose(); } fine.clear(); back.clear();
     letGo(); unlamp(); shade.shades.value = null; shade.shaded.value = 0;
     if (kit) { kit.room?.dispose(); kit.top?.dispose(); for (const t of Object.values(kit.targets)) { t.depthTexture?.dispose(); t.dispose(); } for (const x of [...kit.made, kit.shades, kit.soften, kit.glass, kit.spread, kit.shed]) x?.dispose(); kit = null; }
   }
@@ -604,6 +606,6 @@ export function createQuality(host) {
       renderer.info.render.calls = calls;
     },
     slow: SLOW,
-    state: () => ({ mode, now, glass: shown && { normal: shown.normal.toArray(), at: shown.at, area: shown.area, show: ease(show), clear: ease(clear), from: shown.from }, targets: kit ? Object.keys(kit.targets).length : 0, lamps: kit?.lamps ? kit.lamps.stage.children.length : 0, shadow: kit?.top.shadow.map ? kit.top.shadow.mapSize.x : 0, fine: fine.size + front.size, panes: front.size, sharp: sharp.size, round: work ? null : [...meshes()].filter((o) => o.isMesh && o.geometry.attributes.round4).length, glide, ratio: renderer.getPixelRatio() }),
+    state: () => ({ mode, now, glass: shown && { normal: shown.normal.toArray(), at: shown.at, area: shown.area, show: ease(show), clear: ease(clear), from: shown.from }, targets: kit ? Object.keys(kit.targets).length : 0, lamps: kit?.lamps ? kit.lamps.stage.children.length : 0, shadow: kit?.top.shadow.map ? kit.top.shadow.mapSize.x : 0, fine: fine.size, sharp: sharp.size, round: work ? null : [...meshes()].filter((o) => o.isMesh && o.geometry.attributes.round4).length, glide, ratio: renderer.getPixelRatio() }),
   };
 }

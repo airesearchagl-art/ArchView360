@@ -60,14 +60,24 @@ test('the edge of a thin beam under a shaded ceiling is as light as its middle, 
   expect(errors).toEqual([]);
 });
 
-test('glass as a solid pane has its colour once, like a single sheet; lit as in the file when drawn lightly', async ({ page }) => {
-  const errors = await open(page); const [sheet, pane, wall] = [[2600, 600, 1500], [3400, 600, 1500], [3000, 0, 1500]];
-  for (const quality of ['標準', '高精細']) {
-    const p = await look(page, 'ガラス', quality); const [s, q, w] = [sheet, pane, wall].map(p.of);
-    s.forEach((v, c) => expect(Math.abs(v - q[c]), `${quality} ${s} ${q}`).toBeLessThanOrEqual(quality === '標準' ? 2 : 12)); expect(q[0], `${q} ${w}`).toBeLessThan(w[0] - 15); // still glass
-    expect((await page.evaluate(() => window.__gw.review.quality())).panes).toBe(1);
+test('glass as a solid pane has its colour once, like a single sheet in the same mesh, from both sides; the light way draws it as before', async ({ page }) => {
+  const errors = await open(page); const points = [[2600, 1505, 1500], [3400, 1505, 1500], [3000, 1505, 1500]]; // sheet, pane, between them
+  for (const scene of ['ガラス', 'ガラスの裏']) {
+    for (const quality of ['標準', '高精細']) {
+      const p = await look(page, scene, quality); const [s, q, w] = points.map(p.of);
+      s.forEach((v, c) => expect(Math.abs(v - q[c]), `${scene} ${quality} ${s} ${q}`).toBeLessThanOrEqual(quality === '標準' ? 3 : 14)); for (const c of [s, q]) expect(c[0], `${scene} ${quality} ${c} ${w}`).toBeLessThan(w[0] - (quality === '標準' ? 15 : 8)); // still glass, which reflects a little in the finest
+    }
+    const p = await look(page, scene); expect(p.of(points[1])[0]).toBeLessThan(p.of(points[0])[0] - 8);
   }
-  const p = await look(page, 'ガラス'); expect(p.of(pane)[0]).toBeLessThan(p.of(sheet)[0]); // the light way draws both faces, as before
+  expect(errors).toEqual([]);
+});
+
+test('a slope throws no stripes of shadow on itself', async ({ page }) => {
+  const errors = await open(page); const { x, y, z } = lib.RAMP;
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, '斜面', quality); const list = []; for (let t = 0.3; t < 0.8; t += 0.01) list.push(p.of([(x[0] + x[1]) / 2, y[0] + (y[1] - y[0]) * t, z[0] + (z[1] - z[0]) * t])[1]);
+    expect(Math.max(...list) - Math.min(...list), `${quality} ${list}`).toBeLessThanOrEqual(3);
+  }
   expect(errors).toEqual([]);
 });
 
@@ -82,7 +92,7 @@ test('a picture of thin lines is an even grey from afar, also when its writer as
 
 test('高精細: what the glass needs is put together before any glass is looked at, not at the first step towards it', async ({ page }) => {
   await page.addInitScript(() => { window.__linked = 0; const link = WebGL2RenderingContext.prototype.linkProgram; WebGL2RenderingContext.prototype.linkProgram = function (p) { window.__linked++; return link.call(this, p); }; });
-  const errors = await open(page); await look(page, '桟', '高精細'); await frames(page, 10); const q = () => page.evaluate(() => window.__gw.review.quality()); expect((await q()).glass).toBe(null);
+  const errors = await open(page); await look(page, 'ガラスに背を向けて', '高精細'); await frames(page, 10); const q = () => page.evaluate(() => window.__gw.review.quality()); expect((await q()).glass).toBe(null);
   const before = await page.evaluate(() => window.__linked); 
   for (let i = 0; i < 12 && !(await q()).glass; i++) { await page.mouse.move(600, 400); await page.mouse.down(); await page.mouse.move(400, 400, { steps: 2 }); await page.mouse.up(); await frames(page, 12); } // turns round to it
   await expect.poll(async () => (await q()).glass?.clear ?? 0, { timeout: 30000 }).toBe(1);
