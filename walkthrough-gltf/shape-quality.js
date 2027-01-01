@@ -38,7 +38,7 @@ const SPEC = {
   high: { scale: 1, pixels: 4.2e6, samples: 24, shadow: 1024 },
 };
 const COARSE = 2.6e6;                 // pixels of the picture itself: only when `standard` is too slow at its full size
-const SHADE = { radius: 0.45, full: 0.35, deep: 0.45, near: 0.045, nearFrom: 0.06, nearFull: 0.24, nearDeep: 0.5, groove: 0.2, steep: 0.14, out: 0.06, grooveFull: 0.16, grooveDeep: 0.65, side: 0.5, lines: 3, steps: 6, reach: 30 }; // m; hemmed in so much (0 to 1) -> so dark; the same for thin grooves and joints, which are more hemmed in than a corner; broad grooves: m looked at; what stands or falls away less steeply is nothing (sine); m that their sides stand out, at most (fades to twice that); hemmed in so much -> so dark; how much a side counts against the bottom; lines looked along, each with the one square to it, and steps on each way; m
+const SHADE = { radius: 0.45, full: 0.35, deep: 0.45, near: 0.045, nearFrom: 0.06, nearFull: 0.24, nearDeep: 0.5, groove: 0.2, close: 0.1, steep: 0.14, out: 0.05, grooveFull: 0.16, grooveDeep: 0.65, side: 0.5, lines: 3, steps: 6, reach: 30 }; // m; hemmed in so much (0 to 1) -> so dark; the same for thin grooves and joints, which are more hemmed in than a corner; broad grooves: m looked at, and m from a side to the other one and to its mouth; what stands or falls away less steeply is nothing (sine); m that their sides stand out, at most (fades to three times that); hemmed in so much -> so dark; how much a side counts against the bottom; lines looked along, each with the one square to it, and steps on each way; m
 const ROOM = { env: 0.25, metal: 2.4, sky: 1.05, ground: 2.14, top: 0.65 }; // the gloss, how much more of it on metal (that has no colour but what it mirrors), the light all round: from above, from below against that, and the one that throws the shadow
 const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m up or down; ms between two while something moves
 const UNDER = '0.3';                 // of the light all round that is gone in the shadow
@@ -66,7 +66,7 @@ const DEPTH = `
 const NEARNESS = 'vec2 write(float z) { float k = clamp(z / REACH, 0.0, 1.0) * 255.0; return vec2(floor(k) / 255.0, fract(k)); } float read(vec2 k) { return (floor(k.x * 255.0 + 0.5) + k.y) / 255.0 * REACH; }';
 const SHADES = `${DEPTH}
   ${NEARNESS}
-  uniform sampler2D facing; uniform vec2 px, open; uniform vec3 above; uniform float scale;
+  uniform sampler2D facing; uniform vec2 px, open; uniform vec3 above, aside; uniform float scale;
   vec3 place(vec2 p, float z) { return vec3((p * 2.0 - 1.0) * open * z, -z); }
   // How much stands in front of the point c, that faces n, within R m (r points of the picture). Every look goes to the
   // middle of a point, where the depth was written: so next to nothing has to be forgiven (slack) and a groove counts.
@@ -81,23 +81,27 @@ const SHADES = `${DEPTH}
     }
     return sum / (0.457 * pow(R, 6.0) * float(looks)); // 0: open all round, 1: closed; where two walls meet about 0.3
   }
-  vec2 seen(vec3 a) { return (floor(clamp(a.xy / (open * -a.z) * 0.5 + 0.5, vec2(0.0), 1.0 - 0.5 * px) / px) + 0.5) * px; }
-  // How steeply things stand off the face (c, n) along e, within GROOVE m (x), and how steeply the face falls away there (y).
+  vec2 seen(vec3 a) { return (floor((a.xy / (open * -a.z) * 0.5 + 0.5) / px) + 0.5) * px; }
+  bool outside(vec2 p) { return p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0; }
+  // How steeply things stand off the face (c, n) along e, within GROOVE m (x), how steeply the face falls
+  // away there, within CLOSE m (y).
   // What stands out farther than a batten does is no side of a groove: a corner of the room, a hollow in a wall, furniture.
-  // And what only one step meets is a thin bar: now met, now missed, it would leave grain on the wall behind it.
+  // And what only one step meets is a thin bar: now met, now missed, it would leave grain on the wall behind it. Where the way
+  // leaves the picture, one has to do, so that a groove keeps its shade nearly up to there.
   vec2 stands(vec3 c, vec3 n, vec3 e, float shift, float slack) {
     vec2 steep = vec2(0.0); float most = 0.0, hits = 0.0;
     for (int i = 0; i < GROOVE_STEPS; i++) {
-      float k = (float(i) + shift) / float(GROOVE_STEPS); vec3 a = c + e * (GROOVE * k * sqrt(k)); if (a.z > -0.01) break;
-      vec2 p = seen(a); vec3 v = place(p, away(p)) - c; float vv = dot(v, v), up = dot(v, n), f = 1.0 - vv / (GROOVE * GROOVE); if (abs(up) <= slack || f <= 0.0) continue;
-      steep = max(steep, f * vec2(up - slack, -up - slack) * inversesqrt(vv + 1e-8)); most = max(most, up); if (up > 0.0) hits += 1.0;
+      float k = (float(i) + shift) / float(GROOVE_STEPS); float r = GROOVE * k * sqrt(k); vec3 a = c + e * r; vec2 p = seen(a); if (a.z > -0.01 || outside(p)) { hits *= 2.5; break; }
+      vec3 v = place(p, away(p)) - c; float up = dot(v, n); if (abs(up) <= slack || up > GROOVE) continue;
+      vec2 d = vec2(r * r + up * up, dot(v, v)); // what stands there is as high at that step; where it falls away, the edge is nearer than the step
+      steep = max(steep, max(1.0 - d / vec2(GROOVE * GROOVE, CLOSE * CLOSE), 0.0) * vec2(up - slack, -up - slack) * inversesqrt(d)); most = max(most, up); if (up > 0.0) hits += 1.0;
     }
-    return max(steep - STEEP, 0.0) * vec2(smoothstep(0.5, 2.5, hits) * (1.0 - smoothstep(OUT, OUT * 2.0, most)), 1.0);
+    return max(steep - STEEP, 0.0) * vec2(smoothstep(0.5, 2.5, hits) * (1.0 - smoothstep(OUT, OUT * 3.0, most)), 1.0);
   }
   float faced(vec3 c, vec3 n, float shift, float slack) { // how close by something stands opposite the face; 0: nothing
     for (int i = 0; i < 4; i++) {
-      float k = (float(i) + shift) * 0.25; vec3 a = c + n * (OUT * 2.0 * k); if (a.z > -0.01) break;
-      float d = -a.z - away(seen(a)); if (d > 2.0 * slack && d < GROOVE) return 1.0 - k;
+      float k = (float(i) + shift) * 0.25; vec3 a = c + n * (CLOSE * k); vec2 p = seen(a); if (a.z > -0.01 || outside(p)) break;
+      float d = -a.z - away(p); if (d > 2.0 * slack && d < GROOVE) return 1.0 - k;
     }
     return 0.0;
   }
@@ -106,16 +110,16 @@ const SHADES = `${DEPTH}
   // that runs just along the groove. Where two ledges meet only one of the two lines has both, and where two walls meet
   // none. A side of a groove: the other side stands opposite, and the face soon falls away, at the mouth.
   float groove(vec3 c, vec3 n, float shift, float slack) {
-    vec3 t = cross(n, above); t = dot(t, t) > 0.05 ? normalize(t) : normalize(cross(n, vec3(above.y, -above.x, 0.0) + vec3(0.0, 0.0, 1e-3))); vec3 u = cross(n, t);
+    vec3 t = cross(n, above); t = normalize(dot(t, t) > 0.05 ? t : cross(n, aside)); vec3 u = cross(n, t); // fixed to the building, or it would shimmer when the eye turns
     float opposite = faced(c, n, shift, slack); float sum = 0.0, falls = 0.0;
     for (int i = 0; i < GROOVE_LINES; i++) {
       float q = 1.5707963 * (float(i) + 0.5) / float(GROOVE_LINES); vec3 e = t * cos(q) + u * sin(q), f = u * cos(q) - t * sin(q); float s = fract(shift + 0.618 * float(i));
-      vec2 a = stands(c, n, e, s, slack); if (a.x <= 0.0 && opposite <= 0.0) continue;
-      vec2 b = stands(c, n, -e, s, slack); falls = max(falls, max(a.y, b.y)); a.x = both(a.x, b.x); if (a.x <= 0.0 && opposite <= 0.0) continue;
-      vec2 g = stands(c, n, f, s, slack); if (g.x <= 0.0 && opposite <= 0.0) continue;
-      b = stands(c, n, -f, s, slack); falls = max(falls, max(g.y, b.y)); sum += both(a.x, both(g.x, b.x));
+      vec2 a = stands(c, n, e, s, slack); if (a.x + opposite <= 0.0) continue;
+      vec2 b = stands(c, n, -e, s, slack); falls = max(falls, max(a.y, b.y)); float one = both(a.x, b.x); if (one + opposite <= 0.0) continue;
+      a = stands(c, n, f, s, slack); if (a.x + opposite <= 0.0) continue;
+      b = stands(c, n, -f, s, slack); falls = max(falls, max(a.y, b.y)); sum += both(one, both(a.x, b.x));
     }
-    return max(sum / float(GROOVE_LINES), SIDE * opposite * falls);
+    return max(sum / float(GROOVE_LINES), SIDE * opposite * falls * smoothstep(0.1, 0.3, dot(n, -normalize(c)))); // a side seen from almost beside it is thinner than a point: no dots
   }
   void main() {
     float z = away(at); gl_FragColor = vec4(1.0, 1.0, write(z));
@@ -134,7 +138,7 @@ const SHADES = `${DEPTH}
     float q = NEAR * scale / z; float fine = q < 1.5 ? 0.0 : NEAR_DEEP * smoothstep(1.5, 4.0, q) * smoothstep(NEAR_FROM, NEAR_FULL, hemmed(c, n, NEAR, min(q, 60.0), NEAR_SAMPLES, 5.0, turn, 0.0005 + 0.0003 * z));
     float g = GROOVE * scale / z; if (g >= 2.0 && h > 0.004) { // nothing in front of it: no groove
       float slack = 0.001 + 0.0005 * z;
-fine = max(fine, GROOVE_DEEP * smoothstep(2.0, 6.0, g) * smoothstep(0.0, GROOVE_FULL, groove(c, n, turn / 6.2831853, slack))); }
+      fine = max(fine, GROOVE_DEEP * smoothstep(2.0, 6.0, g) * smoothstep(0.0, GROOVE_FULL, groove(c, n, turn / 6.2831853, slack))); }
     vec2 shade = 1.0 - vec2(wide, fine);
     gl_FragColor.xy = mix(shade, vec2(1.0), smoothstep(REACH * 0.6, REACH, z));
   }`;
@@ -381,7 +385,7 @@ export function createQuality(host) {
   function shaders(spec) {
     if (kit.spec === spec) return; kit.spec = spec; for (const k of ['shades', 'soften']) kit[k]?.dispose();
     const range = new THREE.Vector2(); const fixed = (v) => v.toFixed(4);
-    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), above: new THREE.Vector3(0, 1, 0), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), FULL: fixed(SHADE.full), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, GROOVE: fixed(SHADE.groove), STEEP: fixed(SHADE.steep), OUT: fixed(SHADE.out), GROOVE_FULL: fixed(SHADE.grooveFull), GROOVE_DEEP: fixed(SHADE.grooveDeep), SIDE: fixed(SHADE.side), GROOVE_LINES: SHADE.lines, GROOVE_STEPS: SHADE.steps, NEAR: fixed(SHADE.near), NEAR_FROM: fixed(SHADE.nearFrom), NEAR_FULL: fixed(SHADE.nearFull), NEAR_DEEP: fixed(SHADE.nearDeep), NEAR_SAMPLES: Math.round(spec.samples * 0.7) } });
+    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), above: new THREE.Vector3(0, 1, 0), aside: new THREE.Vector3(1, 0, 0), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), FULL: fixed(SHADE.full), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, GROOVE: fixed(SHADE.groove), CLOSE: fixed(SHADE.close), STEEP: fixed(SHADE.steep), OUT: fixed(SHADE.out), GROOVE_FULL: fixed(SHADE.grooveFull), GROOVE_DEEP: fixed(SHADE.grooveDeep), SIDE: fixed(SHADE.side), GROOVE_LINES: SHADE.lines, GROOVE_STEPS: SHADE.steps, NEAR: fixed(SHADE.near), NEAR_FROM: fixed(SHADE.nearFrom), NEAR_FULL: fixed(SHADE.nearFull), NEAR_DEEP: fixed(SHADE.nearDeep), NEAR_SAMPLES: Math.round(spec.samples * 0.7) } });
     kit.soften = quad(SOFTEN, { shades: null, px: new THREE.Vector2() }, { defines: { REACH: fixed(SHADE.reach) } });
   }
   function fit() { // the size of the canvas and of what is drawn beside it
@@ -411,7 +415,7 @@ export function createQuality(host) {
   function drawShades(cam) {
     const { depth, a, b } = kit.targets; const W = depth.width; const H = depth.height; const P = cam.projectionMatrix.elements;
     scene.overrideMaterial = kit.facing; scene.background = null; draw(scene, eyeOf(cam, SOLID), depth); scene.overrideMaterial = null;
-    const s = kit.shades.uniforms; s.facing.value = depth.texture; s.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.above.value.fromArray(cam.matrixWorldInverse.elements, 4); s.scale.value = H * P[5] / 2;
+    const s = kit.shades.uniforms; s.facing.value = depth.texture; s.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.above.value.fromArray(cam.matrixWorldInverse.elements, 4); s.aside.value.fromArray(cam.matrixWorldInverse.elements); s.scale.value = H * P[5] / 2;
     cover(kit.shades, a);
     const u = kit.soften.uniforms; u.shades.value = a.texture; u.px.value.set(1 / W, 0); cover(kit.soften, b); u.shades.value = b.texture; u.px.value.set(0, 1 / H); cover(kit.soften, a);
   }
