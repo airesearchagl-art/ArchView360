@@ -17,11 +17,11 @@
 // (no memory for a picture, a shader, a lost graphics card, too slow) ends in `light`, once said.
 //
 // Shades: the depth of what is solid and the way it faces, drawn first, tell where a point is hemmed in
-// (scalable ambient obscurance, McGuire et al. 2012), twice: widely and faintly for the room, narrowly for joints. What
-// stands close on two sides at once is a groove, and gets clearly darker, however wide; a corner has but one such side.
-// Each point of a face takes the shade of its own depth, so none leaks over an edge. Drawn new whenever the eye or a
-// door moves, so a door leaves no shade behind. They take from the light of the room only: what shines, and glass,
-// stay as they are.
+// (scalable ambient obscurance, McGuire et al. 2012), twice: widely and faintly for the room, narrowly for thin grooves
+// and joints. Grooves of any other width, up to a hand, are looked for by what stands close on two sides: a corner has
+// but one. Each point of a face takes the shade of its own depth, so none leaks over an edge. Drawn new whenever the
+// eye or a door moves, so a door leaves no shade behind. They take from the light of the room only: what shines, and
+// glass, stay as they are.
 //
 // Shadow: one light from straight above, seen by nothing higher than a door, so that walls, beams and
 // ceilings throw none. It is drawn when something comes, goes or moves, or the eye gets far, not per picture.
@@ -38,7 +38,7 @@ const SPEC = {
   high: { scale: 1, pixels: 4.2e6, samples: 24, shadow: 1024 },
 };
 const COARSE = 2.6e6;                 // pixels of the picture itself: only when `standard` is too slow at its full size
-const SHADE = { radius: 0.45, full: 0.35, deep: 0.45, near: 0.1, nearFrom: 0.05, nearFull: 0.2, nearDeep: 0.5, groove: 0.08, grooveFrom: 0.005, grooveFull: 0.07, grooveDeep: 0.6, reach: 30 }; // m; hemmed in so much (0 to 1) -> so dark; the same for joints, which are more hemmed in than a corner; m that the sides of a groove stand out, at most (fades to twice that), and from two sides so much -> so dark; m
+const SHADE = { radius: 0.45, full: 0.35, deep: 0.45, near: 0.045, nearFrom: 0.06, nearFull: 0.24, nearDeep: 0.5, groove: 0.16, close: 0.1, steepFrom: 0.2, steepFull: 0.45, out: 0.05, grooveFull: 0.06, grooveDeep: 0.6, pairs: 0.5, reach: 30 }; // m; hemmed in so much (0 to 1) -> so dark; the same for thin grooves and joints, which are more hemmed in than a corner; broad grooves: m, and to an end of the face; how steeply their sides stand (sine); m that these stand out, at most (fades to twice that); so much -> so dark; looks there and back for each of `samples`; m
 const ROOM = { env: 0.25, metal: 2.4, sky: 1.05, ground: 2.14, top: 0.65 }; // the gloss, how much more of it on metal (that has no colour but what it mirrors), the light all round: from above, from below against that, and the one that throws the shadow
 const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m up or down; ms between two while something moves
 const UNDER = '0.3';                 // of the light all round that is gone in the shadow
@@ -68,24 +68,39 @@ const SHADES = `${DEPTH}
   ${NEARNESS}
   uniform sampler2D facing; uniform vec2 px, open; uniform float scale;
   vec3 place(vec2 p, float z) { return vec3((p * 2.0 - 1.0) * open * z, -z); }
-  // How much stands in front of the point c, that faces n, in the direction d (points of the picture), within R m. Every
-  // look goes to the middle of a point, where the depth was written: so next to nothing has to be forgiven (slack) and
-  // a groove counts.
-  vec2 look(vec3 c, vec3 n, float R, vec2 d, float slack) {
-    vec2 p = (floor((at + d * px) / px) + 0.5) * px; if (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) return vec2(0.0);
-    vec3 v = place(p, away(p)) - c; float vv = dot(v, v); float f = max(R * R - vv, 0.0);
-    float up = dot(v, n); f *= f * f * max(up - slack, 0.0) * inversesqrt(vv + 1e-8); // a pipe in front of a wall is no side of a groove
-    return vec2(f, f * smoothstep(GROOVE * 2.0, GROOVE, up));
-  }
-  // All round (x; 0: open, 1: closed; where two walls meet about 0.3), and from two sides at once (y): each look has one
-  // the other way, and the smaller counts. So a groove is known from a corner, where one of the two sees nothing.
-  vec2 hemmed(vec3 c, vec3 n, float R, float r, int looks, float turns, float turn, float slack) {
-    vec2 sum = vec2(0.0);
+  // How much stands in front of the point c, that faces n, within R m (r points of the picture). Every look goes to the
+  // middle of a point, where the depth was written: so next to nothing has to be forgiven (slack) and a groove counts.
+  float hemmed(vec3 c, vec3 n, float R, float r, int looks, float turns, float turn, float slack) {
+    float sum = 0.0;
     for (int i = 0; i < looks; i++) {
-      float a = (float(i) + 0.5) / float(looks); float t = a * 6.2831853 * turns + turn; vec2 d = vec2(cos(t), sin(t)) * max(a * r, 1.0);
-      vec2 one = look(c, n, R, d, slack), other = look(c, n, R, -d, slack); sum += vec2(one.x + other.x, 2.0 * min(one.y, other.y));
+      float a = (float(i) + 0.5) / float(looks); float t = a * 6.2831853 * turns + turn;
+      vec2 p = (floor((at + vec2(cos(t), sin(t)) * max(a * r, 1.0) * px) / px) + 0.5) * px;
+      if (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) continue;
+      vec3 v = place(p, away(p)) - c; float vv = dot(v, v); float vn = dot(v, n) - slack;
+      float f = max(R * R - vv, 0.0); sum += f * f * f * max(vn, 0.0) * inversesqrt(vv + 1e-8);
     }
-    return sum / (0.914 * pow(R, 6.0) * float(looks));
+    return sum / (0.457 * pow(R, 6.0) * float(looks)); // 0: open all round, 1: closed; where two walls meet about 0.3
+  }
+  // In the direction d (points of the picture): what stands steeply off the face, not far (x), close by (y); and how
+  // steeply the face ends and falls away close by (z). along: the way there, along the face.
+  vec3 side(vec3 c, vec3 n, vec2 d, float slack, out vec3 along) {
+    along = vec3(0.0);
+    vec2 p = (floor((at + d * px) / px) + 0.5) * px; if (p.x < 0.0 || p.y < 0.0 || p.x > 1.0 || p.y > 1.0) return vec3(0.0);
+    vec3 v = place(p, away(p)) - c; float vv = dot(v, v); float up = dot(v, n); if (abs(up) < slack) return vec3(0.0); along = v - n * up;
+    vec2 f = max(1.0 - vv / vec2(GROOVE * GROOVE, CLOSE * CLOSE), 0.0) * smoothstep(STEEP_FROM, STEEP_FULL, abs(up) * inversesqrt(vv + 1e-8));
+    return up < 0.0 ? vec3(0.0, 0.0, f.y) : vec3(f, 0.0) * (1.0 - smoothstep(OUT, OUT * 2.0, up));
+  }
+  // How much of a groove the point c is in. Each look has one the other way. At the bottom something stands on both
+  // sides; on a side of it the other side stands on one, and the face soon ends on the other, both towards its mouth. In a
+  // corner of a room neither is so, nor on a wall that bends, nor on the edge of a board on a wall.
+  float groove(vec3 c, vec3 n, float r, float turn, float slack) {
+    float sum = 0.0;
+    for (int i = 0; i < GROOVE_PAIRS; i++) {
+      float a = (float(i) + 0.5) / float(GROOVE_PAIRS); float t = a * 6.2831853 * 2.5 + turn; vec2 d = vec2(cos(t), sin(t)) * max(pow(a, 1.5) * r, 1.0);
+      vec3 a1, a2; vec3 s = side(c, n, d, slack, a1), o = side(c, n, -d, slack, a2);
+      sum += max(min(s.x, o.x), dot(a1, a2) > 0.0 ? max(min(s.y, o.z), min(s.z, o.y)) : 0.0);
+    }
+    return sum / float(GROOVE_PAIRS);
   }
   void main() {
     float z = away(at); gl_FragColor = vec4(1.0, 1.0, write(z));
@@ -100,10 +115,10 @@ const SHADES = `${DEPTH}
     }
     n = normalize(n);
     float turn = 6.2831853 * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
-    vec2 h = hemmed(c, n, RADIUS, min(r, 160.0), SAMPLES, 3.5, turn, 0.002 + 0.001 * z);
-    float wide = DEEP * smoothstep(0.0, FULL, h.x); float groove = GROOVE_DEEP * smoothstep(GROOVE_FROM, GROOVE_FULL, h.y);
-    float q = NEAR * scale / z; float fine = q < 1.5 ? 0.0 : NEAR_DEEP * smoothstep(1.5, 4.0, q) * smoothstep(NEAR_FROM, NEAR_FULL, hemmed(c, n, NEAR, min(q, 60.0), NEAR_SAMPLES, 2.5, turn, 0.0005 + 0.0003 * z).x);
-    vec2 shade = 1.0 - vec2(wide, max(fine, groove));
+    float wide = DEEP * smoothstep(0.0, FULL, hemmed(c, n, RADIUS, min(r, 160.0), SAMPLES, 7.0, turn, 0.002 + 0.001 * z));
+    float q = NEAR * scale / z; float fine = q < 1.5 ? 0.0 : NEAR_DEEP * smoothstep(1.5, 4.0, q) * smoothstep(NEAR_FROM, NEAR_FULL, hemmed(c, n, NEAR, min(q, 60.0), NEAR_SAMPLES, 5.0, turn, 0.0005 + 0.0003 * z));
+    float g = GROOVE * scale / z; if (g >= 2.0) fine = max(fine, GROOVE_DEEP * smoothstep(2.0, 5.0, g) * smoothstep(0.0, GROOVE_FULL, groove(c, n, min(g, 90.0), turn, 0.001 + 0.0005 * z)));
+    vec2 shade = 1.0 - vec2(wide, fine);
     gl_FragColor.xy = mix(shade, vec2(1.0), smoothstep(REACH * 0.6, REACH, z));
   }`;
 const SOFTEN = `${NEARNESS}
@@ -349,7 +364,7 @@ export function createQuality(host) {
   function shaders(spec) {
     if (kit.spec === spec) return; kit.spec = spec; for (const k of ['shades', 'soften']) kit[k]?.dispose();
     const range = new THREE.Vector2(); const fixed = (v) => v.toFixed(4);
-    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), FULL: fixed(SHADE.full), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples / 2, GROOVE: fixed(SHADE.groove), GROOVE_FROM: fixed(SHADE.grooveFrom), GROOVE_FULL: fixed(SHADE.grooveFull), GROOVE_DEEP: fixed(SHADE.grooveDeep), NEAR: fixed(SHADE.near), NEAR_FROM: fixed(SHADE.nearFrom), NEAR_FULL: fixed(SHADE.nearFull), NEAR_DEEP: fixed(SHADE.nearDeep), NEAR_SAMPLES: Math.round(spec.samples * 0.35) } });
+    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), FULL: fixed(SHADE.full), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, GROOVE: fixed(SHADE.groove), CLOSE: fixed(SHADE.close), STEEP_FROM: fixed(SHADE.steepFrom), STEEP_FULL: fixed(SHADE.steepFull), OUT: fixed(SHADE.out), GROOVE_FULL: fixed(SHADE.grooveFull), GROOVE_DEEP: fixed(SHADE.grooveDeep), GROOVE_PAIRS: Math.round(spec.samples * SHADE.pairs), NEAR: fixed(SHADE.near), NEAR_FROM: fixed(SHADE.nearFrom), NEAR_FULL: fixed(SHADE.nearFull), NEAR_DEEP: fixed(SHADE.nearDeep), NEAR_SAMPLES: Math.round(spec.samples * 0.7) } });
     kit.soften = quad(SOFTEN, { shades: null, px: new THREE.Vector2() }, { defines: { REACH: fixed(SHADE.reach) } });
   }
   function fit() { // the size of the canvas and of what is drawn beside it
