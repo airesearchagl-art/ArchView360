@@ -28,10 +28,11 @@ export const ITEMS = Object.fromEntries(Object.entries(NAMES).map(([id, [, o]]) 
 const MATERIALS = { floor: [0.45, 0.42, 0.38], wall: [0.82, 0.82, 0.8], oak: [0.62, 0.36, 0.18], blue: [0.2, 0.42, 0.5], dark: [0.16, 0.17, 0.19], plain: [0.6, 0.6, 0.6], metal: [0.55, 0.6, 0.65], glass: [0.7, 0.85, 0.9] };
 const M = Object.keys(MATERIALS);
 
-// tables: how many. compare: false leaves the options out (the scenes still show them). change(json): the last word.
-export function compareGlb(level = '1F', { tables = 6, compare = true, background = 'day', change = () => {} } = {}) {
+// tables: how many. compare: false leaves the options out (the scenes still show them). views: another list
+// of scenes than VIEWS, the exported view first. change(json): the last word.
+export function compareGlb(level = '1F', { tables = 6, compare = true, background = 'day', views = VIEWS, change = () => {} } = {}) {
   const upper = level === '2F'; const z = LEVELS.find((l) => l.id === level).fl_mm; const items = Object.keys(NAMES).filter((k) => upper || k !== 'opening');
-  const { nodes, solid, wire, file } = store(); const members = []; const again = []; const shows = VIEWS.map((v, i) => ({ v, i })).filter(({ v }) => !v.only);
+  const { nodes, solid, wire, file } = store(); const members = []; const again = []; const shows = views.map((v, i) => ({ v, i })).filter(({ v }) => !v.only);
   // looks: [{ material, in }] one node each, all with the same shape
   function put(id, category, boxes, looks, extras = {}) {
     const at = boxes.map(([x, y, h, ...size]) => [x, y, h + z, ...size]); const lo = [0, 1, 2].map((k) => Math.min(...at.map((b) => b[k]))); const hi = [0, 1, 2].map((k) => Math.max(...at.map((b) => b[k] + b[k + 3])));
@@ -68,7 +69,7 @@ export function compareGlb(level = '1F', { tables = 6, compare = true, backgroun
   put('SK', 'シャッター幕', [[4000, 7760, 0, 2000, 30, 2400]], one('dark'), { shutter: { v: 1, id: 's01', role: 'curtain' }, scenes: [] });
   put('AD', '自動扉・可動部', [[7000, 7760, 0, 900, 30, 2100]], one('metal'), { door: { v: 1, id: 'd01', leaf: 'left', pose: 'closed' }, autoEntrance: { v: 1, center: [7.45, z / 1000, -7.775], slide: [-0.85, 0, 0], reader: false } });
   const lift = (c) => ({ ...c, eye: [c.eye[0], c.eye[1], c.eye[2] + z], target: [c.target[0], c.target[1], c.target[2] + z] });
-  const scenes = VIEWS.slice(1).map(({ name, camera, only }) => ({ name, shows: !only, levels: only ? [] : [level], camera: lift(camera) }));
+  const scenes = views.slice(1).map(({ name, camera, only }) => ({ name, shows: !only, levels: only ? [] : [level], camera: lift(camera) }));
   const shc = { format: 'shc-model/1', level, version: 'test', source_sha256: '記載なし', previous_version: null, levels: LEVELS, unit: 'mm', references: {}, members, removed: [], spaces: [], scenes };
   const buf = file(shc, Object.values(MATERIALS));
   const n = buf.readUInt32LE(12); const json = JSON.parse(buf.subarray(20, 20 + n)); const bin = buf.subarray(20 + n);
@@ -78,7 +79,7 @@ export function compareGlb(level = '1F', { tables = 6, compare = true, backgroun
     json.scenes[0].extras.compare = {
       format: 'archview360-compare/1', ...(background ? { background } : {}),
       items: items.map((id) => ({ id, name: NAMES[id][0], default: Object.keys(NAMES[id][1])[0], options: Object.entries(NAMES[id][1]).map(([o, name]) => ({ id: o, name, ...(o === 'plain' ? { aid: true } : {}) })) })),
-      views: VIEWS.map((v) => Object.fromEntries(items.filter((k) => v[k]).map((k) => [k, v[k]]))),
+      views: views.map((v) => Object.fromEntries(items.filter((k) => v[k]).map((k) => [k, v[k]]))),
       exclude: upper ? [{ duct: 'r2', opening: 'closed' }] : [],
     };
   }

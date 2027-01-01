@@ -17,7 +17,8 @@
 // A glb without it is as before.
 //
 // Files of several floors: the same item id is one item, chosen once. A floor names only the items
-// it has something for.
+// it has something for. Each file numbers the scenes its own way: add() is given how to read a number
+// here as the file's own. What a scene shows of an item is said by the floor one is on, for all floors.
 //
 // This file only decides. shape-review.js asks out() and there() before it draws, counts, finds or cuts.
 
@@ -70,22 +71,27 @@ export function createCompare() {
   let bad = 0; let unknown = false; let dropped = [];
   const said = new Map();            // item -> option, by hand, the last one last; also for floors that are shown again later
 
+  // What a floor has in its own view. Its nodes' `scenes` tell the same.
+  const saved = (id, at, f) => f.views[f.view(at)]?.get(id) ?? f.items.get(id).usual;
   // The option that a view shows; the first floor that knows says it. f: as that floor has it (a floor
   // may lack an option that another one has: it then stays with its own).
   function base(id, at, f = null) {
-    for (const g of f ? [f, ...files] : files) { const o = g.views[at]?.get(id); if (o !== undefined && (!f || f.items.get(id).options.has(o))) return o; }
-    return (f || files.find((g) => g.items.has(id)))?.items.get(id).usual;
+    let o; for (const g of files) { o = g.views[g.view(at)]?.get(id); if (o !== undefined) break; }
+    o ??= files.find((g) => g.items.has(id))?.items.get(id).usual;
+    return !f || f.items.get(id).options.has(o) ? o : saved(id, at, f);
   }
   const knows = (id, o, f) => (f ? [f] : files).some((g) => g.items.get(id)?.options.has(o));
   const now = (id, at, f = null) => (said.has(id) && knows(id, said.get(id), f) ? said.get(id) : base(id, at, f));
   const fits = (c, choice) => c.in.every(([id, options]) => options.includes(choice(id)));
-  const same = (c, at) => c.in.every(([id]) => now(id, at, c.file) === base(id, at, c.file));
+  const same = (c, at) => c.in.every(([id]) => now(id, at, c.file) === saved(id, at, c.file));
   const met = (r, at, but) => [...r].every(([k, v]) => k === but || (files.some((f) => f.items.has(k)) && now(k, at) === v));
   return {
-    add(part) {
+    // first: the floor one is on, asked before the others. view: a number of a view here -> in that file.
+    add(part, first = true, view = (at) => at) {
       const f = readCompare(part.root.userData); if (!f) return;
       if (f.unknown) { unknown = true; return; }
-      files.push(f); if (!f.items.size) return;
+      f.view = view; if (first) files.unshift(f); else files.push(f);
+      if (!f.items.size) return;
       part.root.traverse((o) => {
         const c = o.userData.compare; if (c === undefined || o === part.root) return;
         const rules = o.isMesh || o.isLineSegments ? rulesOf(c, f.items) : null; // not a mesh: a parent, or a mesh of several materials
@@ -100,15 +106,16 @@ export function createCompare() {
     // Does this node (x: its extras) belong to an option that is not chosen?
     out(x, at) {
       const c = of.get(x); if (!c) return false;
-      if (same(c, at)) return !fits(c, (id) => base(id, at, c.file)) && !(Array.isArray(x.scenes) && x.scenes.includes(at)); // the scene decides; where it says nothing: the option
+      if (same(c, at)) return !fits(c, (id) => saved(id, at, c.file)) && !(Array.isArray(x.scenes) && x.scenes.includes(c.file.view(at))); // the scene decides; where it says nothing: the option
       return !fits(c, (id) => now(id, at, c.file));
     },
-    // Is it in the view: by its scenes, or because its option was chosen by hand and nothing speaks against it.
+    // Is it in the view (only for a node that has(x)): by its scenes, or because its option was chosen by hand and nothing speaks against it.
     there(x, at) {
       const c = of.get(x);
-      if (!c || fits(c, (id) => base(id, at, c.file))) return seenIn(x, at);
-      if (same(c, at)) return Array.isArray(x.scenes) && x.scenes.includes(at);
-      return c.scenes ? c.scenes.includes(at) : !c.rests;
+      const v = c.file.view(at);
+      if (fits(c, (id) => saved(id, at, c.file))) return seenIn(x, v);
+      if (same(c, at)) return Array.isArray(x.scenes) && x.scenes.includes(v);
+      return c.scenes ? c.scenes.includes(v) : !c.rests;
     },
     items(at) {
       const seen = new Map();        // floors together: an item once, with the options of all of them, in the order of the fullest list
@@ -132,6 +139,8 @@ export function createCompare() {
       }
       return some;
     },
+    // Floors together follow one of them: is that, without any choice by hand, a combination that was not made?
+    clash: (at) => files.length > 1 && files.some((f) => f.exclude.some((r) => met(r, at))),
     told: () => said.size > 0,
     // Is something shown that the scene would not show?
     moved: (at) => [...said.keys()].some((id) => files.some((f) => f.items.has(id) && now(id, at, f) !== base(id, at, f))),
