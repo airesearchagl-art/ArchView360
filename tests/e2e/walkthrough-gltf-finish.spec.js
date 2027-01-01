@@ -72,6 +72,24 @@ test('glass as a solid pane has its colour once, like a single sheet in the same
   expect(errors).toEqual([]);
 });
 
+test('sheets of glass that are no panes stay, from both sides, also in one member with others', async ({ page }) => {
+  const errors = await open(page); const points = [[2450, 1500, 700], [2800, 1530, 700], [3350, 1505, 700], [3700, 1500, 700]]; // two sheets that look away from each other, a pane, a small sheet in its plane
+  for (const scene of ['ガラス', 'ガラスの裏']) for (const quality of ['標準', '高精細']) {
+    const p = await look(page, scene, quality); const beside = p.of([3025, 1505, 700]);
+    for (const at of points) expect(p.of(at)[0], `${scene} ${quality} ${at}: ${p.of(at)}, beside it ${beside}`).toBeLessThan(beside[0] - 8);
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a face seen from above is as light when it is wound the other way', async ({ page }) => {
+  const errors = await open(page);
+  for (const quality of ['標準', '高精細']) {
+    const p = await look(page, '裏向きの面', quality); const [a, b] = [p.of([4700, 3600, 100]), p.of([5100, 3600, 100])];
+    a.forEach((v, c) => expect(Math.abs(v - b[c]), `${quality} ${a} ${b}`).toBeLessThanOrEqual(4));
+  }
+  expect(errors).toEqual([]);
+});
+
 test('a slope throws no stripes of shadow on itself', async ({ page }) => {
   const errors = await open(page); const { x, y, z } = lib.RAMP;
   for (const quality of ['標準', '高精細']) {

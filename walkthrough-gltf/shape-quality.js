@@ -44,6 +44,7 @@ const UNDER = '0.3';                 // of the light all round that is gone in t
 const GLOW = { least: 0.25, much: 1.4, most: 0.22 };      // how bright a face must shine, how much of it spreads, and at most: near a large one, a shining ceiling or a screen
 const GLASS = { rough: 0.06, env: 2.4 };                   // clear, and the glb says nothing better than "matt"
 const PANE = 0.08;                    // m: a pane of glass is not thicker
+const PAIRS = 5e6;                    // pairs of faces that are looked at for it in one mesh, at most; with more, the mesh stays as it is
 const RELIEF = 0.0012;                // m between the dark and the bright of a picture
 const STILL = 150;                    // ms without moving: one stands
 const SOFT = { small: 0.5, wide: 1 / 100, look: 200, wait: 400, in: 350, out: 180, clear: 600, blur: 250, most: 3000 }; // the reflection on the way: its size against the clear one; how far it is blurred, of its width; ms between two looks which glass it is, and at most for the answer; ms to come, to go, to get clear and to get soft again; and how long the first one is waited for
@@ -213,23 +214,37 @@ export function createQuality(host) {
   }
   // A pane of glass is a solid: a face towards the eye and one behind it. With both drawn its colour counts twice, and
   // a pale green becomes a dark one. So the corners of such faces are marked, and a marked face is left out where it is
-  // seen from behind. It is one when its member has as much facing the other way, a little behind it. Single sheets and
-  // blocks are not marked: they are drawn from both sides.
+  // seen from behind. A triangle is one when whoever goes into it, near any of its corners or in its middle, comes out
+  // of a face of the same member after less than PANE. Single sheets and blocks are drawn from both sides.
   const searched = new WeakSet();      // geometries that were looked at
   function panes(o) {
-    const g = o.geometry; if (searched.has(g)) return; searched.add(g); const idx = g.index; const pos = g.attributes.position; if (!idx || idx.count / 3 > MIRROR.triangles) return;
-    const size = o.getWorldScale(new THREE.Vector3()).toArray().reduce((s, v) => s + Math.abs(v) / 3, 0); const [a, b, c, n, m] = [0, 1, 2, 3, 4].map(() => new THREE.Vector3()); let mark = null;
-    for (const [, start, count] of o.userData.ranges || [[0, 0, idx.count]]) {
-      const faces = new Map(); // which way -> how far along it -> the area there, and its triangles
+    const g = o.geometry; if (searched.has(g)) return; searched.add(g); const idx = g.index; const pos = g.attributes.position; const total = (idx || pos).count; if (total / 3 > MIRROR.triangles) return; o.updateWorldMatrix(true, false);
+    const at = (i) => (idx ? idx.getX(i) : i); const turned = o.matrixWorld.determinant() < 0 ? -1 : 1; const p = [0, 1, 2].map(() => new THREE.Vector3()); const u = new THREE.Vector3(); const v = new THREE.Vector3(); let mark = null; let left = PAIRS;
+    const key = (n, sign) => [n.x, n.y, n.z].map((k) => Math.round(sign * k * 100) + 0).join();
+    for (const [, start, count] of o.userData.ranges || [[0, 0, total]]) {
+      const ways = new Map(); // which way a face looks -> its triangles, in m
       for (let i = start; i + 2 < start + count; i += 3) {
-        [a, b, c].forEach((v, k) => v.fromBufferAttribute(pos, idx.getX(i + k))); n.subVectors(b, a).cross(m.subVectors(c, a)); const area = n.length() / 2; if (!(area > 0)) continue; n.divideScalar(area * 2);
-        const way = n.toArray().map((v) => Math.round(v * 100) + 0).join(); if (!faces.has(way)) faces.set(way, { back: n.toArray().map((v) => Math.round(-v * 100) + 0).join(), at: new Map() });
-        const at = faces.get(way).at; const k = Math.round(n.dot(a) * size * 2000); if (!at.has(k)) at.set(k, { area: 0, list: [] }); const f = at.get(k); f.area += area; f.list.push(i);
+        p.forEach((q, k) => q.fromBufferAttribute(pos, at(i + k)).applyMatrix4(o.matrixWorld)); const n = u.subVectors(p[1], p[0]).cross(v.subVectors(p[2], p[0])).clone(); if (!(n.length() > 0)) continue; n.normalize().multiplyScalar(turned);
+        const way = key(n, 1); if (!ways.has(way)) ways.set(way, { back: key(n, -1), list: [] }); ways.get(way).list.push({ i, n, p: p.map((q) => q.clone()), mid: p[0].clone().add(p[1]).add(p[2]).divideScalar(3) });
       }
-      for (const { back, at } of faces.values()) { const other = [...(faces.get(back)?.at || [])]; for (const [k, f] of at) if (other.some(([j, q]) => { const d = (k + j) / 2000; return d > 0.0005 && d < PANE && Math.abs(q.area - f.area) < 0.1 * f.area; })) { mark ||= new Uint8Array(pos.count); for (const i of f.list) for (const q of [0, 1, 2]) mark[idx.getX(i + q)] = 1; } }
+      for (const { back, list } of ways.values()) {
+        const other = ways.get(back)?.list; if (!other) continue;
+        const n0 = list[0].n.toArray().map(Math.abs); const axis = n0.indexOf(Math.min(...n0)); const side = (t, f) => f(...t.p.map((q) => q.getComponent(axis))); // across the faces: only those beside each other are compared
+        const all = list.concat(other).map((q) => ({ q, lo: side(q, Math.min), hi: side(q, Math.max) })).sort((a, b) => a.lo - b.lo); const widest = all.reduce((w, a) => Math.max(w, a.hi - a.lo), 0);
+        for (const t of list) {
+          const lo = side(t, Math.min); const hi = side(t, Math.max); let from = 0; for (let end = all.length; from < end;) { const k = (from + end) >> 1; if (all[k].lo < lo - widest) from = k + 1; else end = k; }
+          const near = []; for (let k = from; k < all.length && all[k].lo <= hi; k++) { left--; const q = all[k].q; const d = u.subVectors(t.mid, q.mid).dot(t.n); if (d > 0.0005 && d < PANE) near.push({ q, d }); }
+          if (left < 0) return; if (!near.length) continue; near.sort((a, b) => a.d - b.d);
+          const out = (x) => { const f = near.find(({ q }) => over(x, q, t.n)); return !!f && f.q.n.dot(t.n) < 0; };
+          if (!out(t.mid) || !t.p.every((q) => out(v.copy(q).lerp(t.mid, 0.1).clone()))) continue;
+          mark ||= new Uint8Array(pos.count); for (const k of [0, 1, 2]) mark[at(t.i + k)] = 1;
+        }
+      }
     }
     if (mark) g.setAttribute('pane', new THREE.BufferAttribute(mark, 1));
   }
+  // Is x, seen along n, over this triangle?
+  function over(x, { p }, n) { const e = new THREE.Vector3(); const f = new THREE.Vector3(); let plus = false; let minus = false; for (let k = 0; k < 3; k++) { const s = e.subVectors(p[(k + 1) % 3], p[k]).cross(f.subVectors(x, p[k])).dot(n); if (s > 1e-9) plus = true; if (s < -1e-9) minus = true; } return !(plus && minus); }
   // The shades take from the light all round, not from what shines; and what is too bright is eased.
   const shade = { shades: { value: null }, shadesPx: { value: new THREE.Vector2() }, shaded: { value: 0 } };
   function lit(s) {
@@ -239,8 +254,10 @@ export function createQuality(host) {
       .replace('#include <aomap_fragment>', `#include <aomap_fragment>\n#ifdef SHADED\nif (shaded > 0.5) { float a = shadeAt(vViewPosition.z);\n#if NUM_DIR_LIGHTS > 0\nvec3 top = directionalLights[0].color * saturate(dot(geometryNormal, directionalLights[0].direction)) * BRDF_Lambert(material.diffuseColor); float full = top.r + top.g + top.b;\nif (full > 1e-4) a *= 1.0 - ${UNDER} * saturate(dot(geometryNormal, directionalLights[0].direction)) * (1.0 - min(1.0, dot(reflectedLight.directDiffuse, vec3(1.0)) / full)); // what keeps the light from above away keeps some of the rest away too\n#endif\n reflectedLight.indirectDiffuse *= a; reflectedLight.indirectSpecular *= a; }\n#endif`)
       .replace('#include <tonemapping_fragment>', EASE);
   }
-  // Lit by the second normals where a mesh has them and they are not 0.
-  function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#ifdef PANE\nattribute float pane; varying float vPane;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef PANE\nvPane = pane;\n#endif\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
+  // Lit by the second normals where a mesh has them and they are not 0. And a face that is seen from above although its
+  // own normal looks down is kept clear of its own shadow on the side where the light comes from.
+  const UPWARDS = THREE.ShaderChunk.shadowmap_vertex.replace('vec4 shadowWorldPosition;', 'vec4 shadowWorldPosition; if (shadowWorldNormal.y < 0.0) shadowWorldNormal = -shadowWorldNormal;');
+  function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <shadowmap_vertex>', UPWARDS).replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#ifdef PANE\nattribute float pane; varying float vPane;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef PANE\nvPane = pane;\n#endif\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
   const meshes = function* () { for (const p of parts) { const list = []; p.root.traverse((o) => { if (o.isMesh || o.isLineSegments) list.push(o); }); yield* list; } };
   const each = (material, f) => (Array.isArray(material) ? material.map(f) : f(material));
   const back = new Map();             // the finer one -> the light one

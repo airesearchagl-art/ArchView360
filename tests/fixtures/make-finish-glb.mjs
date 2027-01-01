@@ -6,7 +6,7 @@ import { box, pack, png } from './make-standard-glb.mjs';
 import { store } from './make-shared-glb.mjs';
 
 const eye = (name, at, target) => ({ name, shows: false, levels: [], camera: { eye: at, target, up: [0, 0, 1], fov: 60, height: null, aspect: 0 } });
-const SCENES = [eye('桟', [1100, 1500, 1500], [0, 1500, 1500]), eye('隅', [3000, 4800, 1800], [3000, 6000, 2700]), eye('梁', [3300, 3300, 1700], [4300, 4150, 2900]), eye('ガラス', [3000, 3500, 1500], [3000, 0, 1500]), eye('ガラスに背を向けて', [3000, 3500, 1500], [3000, 6000, 1500]), eye('ガラスの裏', [3000, 100, 1500], [3000, 3000, 1500]), eye('斜面', [4900, 300, 1600], [4900, 1900, 400]), eye('絵', [3000, 1000, 1500], [3000, 6000, 1500])];
+const SCENES = [eye('桟', [1100, 1500, 1500], [0, 1500, 1500]), eye('隅', [3000, 4800, 1800], [3000, 6000, 2700]), eye('梁', [3300, 3300, 1700], [4300, 4150, 2900]), eye('ガラス', [3000, 3500, 1500], [3000, 0, 1500]), eye('ガラスに背を向けて', [3000, 3500, 1500], [3000, 6000, 1500]), eye('ガラスの裏', [3000, 100, 1500], [3000, 3000, 1500]), eye('斜面', [4900, 300, 1600], [4900, 1900, 400]), eye('裏向きの面', [4900, 2700, 1600], [4900, 3600, 0]), eye('絵', [3000, 1000, 1500], [3000, 6000, 1500])];
 export const BATTENS = { first: 1000, pitch: 60, wide: 40, deep: 30, count: 18 }; // mm, along y on the wall x = 0
 export const RAMP = { x: [4500, 5300], y: [1500, 2300], z: [0, 800] };
 export const BEAM = { x: [3000, 5800], y: [4300, 4360], z: [2880, 2940] };
@@ -25,6 +25,13 @@ export function finishGlb() {
   const glass = solid([box(2300, 1500, 1000, 600, 10, 1000), box(3100, 1500, 1000, 600, 10, 1000)], 2); // one mesh, as writers put them together that go by the material
   const both = ['G1', 'G2'].map((id, i) => members.push({ id, category: 'ガラス', level: '1F', bbox_mm: [[2300 + i * 800, 1500, 1000], [2900 + i * 800, 1510, 2000]] }) - 1); nodes.push({ mesh: glass.mesh, extras: { category: 'ガラス', ranges: both.map((m, i) => [m, ...glass.spans[i], m]) } });
   const { x, y, z } = RAMP; const ramp = solid([[{ outer: [[x[0], y[0], z[0]], [x[1], y[0], z[0]], [x[1], y[1], z[1]], [x[0], y[1], z[1]]] }]], 0); members.push({ id: 'RP', category: '造作', level: '1F', bbox_mm: [[x[0], y[0], z[0]], [x[1], y[1], z[1]]] }); nodes.push({ mesh: ramp.mesh, extras: { category: '造作', ranges: [[members.length - 1, ...ramp.spans[0], members.length - 1]] } });
+  // one member of glass with what is not a pane: two sheets side by side, 30 mm apart, that look away from each other, and a small one in the plane of a pane
+  const quad = (a, b, turn) => { const list = [[a[0], a[1], a[2]], [b[0], b[1], a[2]], [b[0], b[1], b[2]], [a[0], a[1], b[2]]]; return [{ outer: turn ? list.reverse() : list }]; };
+  const mixed = solid([quad([2300, 1500, 500], [2600, 1500, 900]), quad([2650, 1530, 500], [2950, 1530, 900], true), box(3100, 1500, 500, 500, 10, 400), quad([3650, 1500, 500], [3750, 1500, 900])], 2);
+  members.push({ id: 'G3', category: 'ガラス', level: '1F', bbox_mm: [[2300, 1500, 500], [3750, 1530, 900]] }); nodes.push({ mesh: mixed.mesh, extras: { category: 'ガラス', ranges: mixed.spans.map((q) => [members.length - 1, ...q, members.length - 1]) } });
+  // the same sheet twice, a little over the floor: wound as it should be, and the other way
+  const flat = (x0, x1, turn) => { const list = [[x0, 3200, 100], [x1, 3200, 100], [x1, 4000, 100], [x0, 4000, 100]]; return [{ outer: turn ? list.reverse() : list }]; };
+  const sheets = solid([flat(4500, 4890), flat(4910, 5300, true)], 0); members.push({ id: 'TW', category: '造作', level: '1F', bbox_mm: [[4500, 3200, 100], [5300, 4000, 100]] }); nodes.push({ mesh: sheets.mesh, extras: { category: '造作', ranges: sheets.spans.map((q) => [members.length - 1, ...q, members.length - 1]) } });
   const shc = { format: 'shc-model/1', level: '1F', version: 'test', source_sha256: '記載なし', previous_version: null, levels: [{ id: '1F', name: '1階', fl_mm: 0 }], unit: 'mm', references: {}, members, removed: [], spaces: [], scenes: SCENES };
   const buf = file(shc, [[0.8, 0.8, 0.8], [0.5, 0.35, 0.2], [0.1, 0.3, 0.3], [1, 1, 1]]);
   const n = buf.readUInt32LE(12); const json = JSON.parse(buf.subarray(20, 20 + n)); const body = buf.subarray(20 + n + 8); const parts = [body];
