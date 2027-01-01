@@ -9,6 +9,7 @@ const USED = {
   shutters: true,                    // shutters up, down or away by hand (shape-shutters.js)
   quality: true,                     // gloss, shades and reflections for someone who walks (shape-quality.js)
   compare: true,                     // design options, chosen one item at a time (shape-compare.js)
+  colours: true,                     // the button that shows every colour as the file has it (shape-review.js)
   background: true,                  // what is seen outside the model: dark, a day sky, grey, white (app.js)
 };
 

@@ -1,0 +1,95 @@
+// Shape review mode of the glTF walkthrough page: how bright and in which colour a room is drawn.
+// Fixture: tests/fixtures/make-light-glb.mjs, a fictional room with patches of colour, made in memory.
+// Everything here is drawn by the processor, so a quarter of the points, and time enough.
+const { test, expect } = require('@playwright/test');
+
+let lib;
+test.beforeAll(async () => { lib = await import('../fixtures/make-light-glb.mjs'); });
+test.setTimeout(120000);
+test.use({ deviceScaleFactor: 0.5, viewport: { width: 1000, height: 600 } });
+
+const settled = (page) => page.waitForFunction(() => (window.__gw.loaded || window.__gw.error) && !window.__gw.loading, null, { timeout: 20000 });
+const button = (page, name) => page.locator('#sr').getByRole('button', { name, exact: true });
+async function open(page, { query = '', ...options } = {}) {
+  const errors = []; page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.goto(`/walkthrough-gltf.html${query}`); await page.waitForFunction(() => window.__gw && window.__gw.ready, null, { timeout: 15000 });
+  await page.evaluate(() => { window.__gw.review.slow.ms = 1e9; }); // never fast enough here
+  await page.setInputFiles('#gw-input', { name: 'light_1F.glb', mimeType: 'model/gltf-binary', buffer: lib.lightGlb(options) }); await settled(page);
+  return errors;
+}
+const frames = (page, n = 4) => page.evaluate((k) => new Promise((done) => { const f = () => (k-- > 0 ? requestAnimationFrame(f) : done()); f(); }), n);
+// Look from a scene, and walk from there when asked to. -> where a point (mm) is on the page
+async function look(page, name, quality = null) {
+  await page.evaluate(() => window.__gw.review.set({ walking: false })); await page.locator('#gw-scenes').getByRole('button', { name, exact: true }).click(); await settled(page); await frames(page);
+  const { matrix, projection } = await page.evaluate(() => window.__gw.review.view());
+  if (quality) { await button(page, 'この視点から歩く').click(); await button(page, quality).click(); await frames(page, 6); }
+  return (p) => { const w = [p[0] / 1000 - matrix[12], p[2] / 1000 - matrix[13], -p[1] / 1000 - matrix[14]]; const v = [0, 1, 2].map((k) => matrix[k * 4] * w[0] + matrix[k * 4 + 1] * w[1] + matrix[k * 4 + 2] * w[2]); return [(projection[0] * v[0] / -v[2] + 1) * 500, (1 - projection[5] * v[1] / -v[2]) * 300]; };
+}
+async function colours(page, points) { // of 3 x 3 points round each, in the middle
+  const { PNG } = require('playwright-core/lib/utilsBundle'); const p = PNG.sync.read(await page.screenshot()); const k = p.width / 1000;
+  return points.map(([x, y]) => [0, 1, 2].map((c) => { const l = []; for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) l.push(p.data[((Math.round(y * k) + j) * p.width + Math.round(x * k) + i) * 4 + c]); return l.sort((a, b) => a - b)[4]; }));
+}
+const middle = async (page, id) => page.evaluate((m) => { const [a, b] = window.__gw.review.members().find((q) => q.id === m).bbox_mm; return a.map((v, i) => (v + b[i]) / 2); }, id);
+async function patches(page, face, quality) {
+  const at = await look(page, face, quality); const points = []; for (let i = 0; i < 6; i++) points.push(at(await middle(page, lib.FACES[face] + i)));
+  return colours(page, points);
+}
+const rgb = (h) => [h >> 16, (h >> 8) & 255, h & 255];
+const linear = (v) => { const x = v / 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; };
+const shown = (l) => Math.round(255 * (l <= 0.0031308 ? 12.92 * l : 1.055 * l ** (1 / 2.4) - 0.055));
+const sum = (c) => c[0] + c[1] + c[2];
+
+test('色の確認: every colour is the one of the file, whichever way it faces and however fine the room is drawn', async ({ page }) => {
+  const errors = await open(page); const say = button(page, '色の確認');
+  const exact = async (face, quality) => { const seen = await patches(page, face, quality); seen.forEach((c, i) => c.forEach((v, k) => expect(Math.abs(v - rgb(lib.PATCHES[i])[k]), `${face} ${i} ${c}`).toBeLessThanOrEqual(1))); };
+  await say.click(); await expect(say).toHaveAttribute('aria-pressed', 'true');
+  for (const face of Object.keys(lib.FACES)) await exact(face);
+  await exact('西の壁', '高精細'); expect((await page.evaluate(() => window.__gw.review.quality())).now).toBe('light'); // chosen, but not now
+  await say.click(); await expect.poll(async () => (await page.evaluate(() => window.__gw.review.quality())).now).toBe('high');
+  await button(page, '軽量').click(); await frames(page);
+  expect((await patches(page, '西の壁'))[0]).not.toEqual(rgb(lib.PATCHES[0]));
+  await say.click(); await page.evaluate(() => window.__gw.review.section(2, 2900)); await frames(page); await page.evaluate(() => window.__gw.review.section(2, null)); await say.click(); // a cut in between
+  const at = await look(page, '照明'); const lamp = [at(await middle(page, 'LF'))]; const lit = (await colours(page, lamp))[0]; await say.click(); await frames(page); const plain = (await colours(page, lamp))[0];
+  expect(sum(lit)).toBeGreaterThan(sum(plain)); plain.forEach((v) => expect(Math.abs(v - 231)).toBeLessThanOrEqual(1)); // what the face is painted with
+  expect(errors).toEqual([]);
+});
+
+test('the light of the room: a white ceiling is light, no colour is bent, nothing burns out', async ({ page }) => {
+  const errors = await open(page);
+  for (const [quality, faces] of [[null, Object.keys(lib.FACES)], ['標準', ['天井']], ['高精細', Object.keys(lib.FACES)]]) for (const face of faces) {
+    const seen = await patches(page, face, quality); const name = `${quality} ${face} ${JSON.stringify(seen)}`; const light = linear(seen[1][1]) / linear(rgb(lib.PATCHES[1])[1]); // on the grey one
+    expect(light, name).toBeGreaterThan(0.6); expect(light, name).toBeLessThan(1.15);
+    seen.forEach((c, i) => c.forEach((v, k) => { expect(Math.abs(v - shown(light * linear(rgb(lib.PATCHES[i])[k]))), name).toBeLessThanOrEqual(8); expect(v, name).toBeLessThan(250); })); // the others as much
+  }
+  expect(errors).toEqual([]);
+});
+
+test('a lamp shines in every way of drawing; a little of it spreads in the finest', async ({ page }) => {
+  for (const strength of [null, 1, 4]) {
+    const errors = await open(page, { strength });
+    for (const quality of strength === 1 ? [null, '標準', '高精細'] : [null, '高精細']) {
+      const at = await look(page, '照明', quality); if (quality) await frames(page, 4); const c = (await colours(page, [at(await middle(page, 'LF'))]))[0];
+      if (strength === null) expect(Math.min(...c)).toBeLessThan(234); else expect(Math.min(...c), `${strength} ${quality} ${c}`).toBeGreaterThan(235);
+      const q = await page.evaluate(() => window.__gw.review.quality()); expect(q.lamps).toBe(quality === '高精細' && strength !== null ? 1 : 0);
+    }
+    expect(errors).toEqual([]);
+  }
+});
+
+test('the finer ways: a soft shadow under the table, no outlines until someone asks; all of it gone afterwards', async ({ page }) => {
+  const errors = await open(page); const lines = page.getByLabel('輪郭線'); await expect(lines).toBeChecked();
+  const q = () => page.evaluate(() => window.__gw.review.quality());
+  for (const [quality, size] of [['標準', 1024], ['高精細', 2048]]) {
+    const at = await look(page, '机', quality); const [under, beside] = await colours(page, [at([4800, 1400, 0]), at([4800, 2250, 0])]);
+    expect(sum(under), `${quality} ${under} ${beside}`).toBeLessThan(sum(beside) * 0.93); expect(sum(under)).toBeGreaterThan(sum(beside) * 0.5);
+    expect((await q()).shadow).toBe(size); await expect(lines).not.toBeChecked();
+  }
+  await lines.check(); await button(page, '標準').click(); await expect(lines).toBeChecked(); // said by hand: stays
+  await button(page, '軽量').click(); await frames(page); expect(await q()).toMatchObject({ now: 'light', shadow: 0, targets: 0, lamps: 0 }); await expect(lines).toBeChecked();
+  const at = await look(page, '机'); const [under, beside] = await colours(page, [at([4800, 1400, 0]), at([4800, 2250, 0])]); expect(under).toEqual(beside);
+  expect(errors).toEqual([]);
+});
+
+test('色の確認 is left out by ?off=colours', async ({ page }) => {
+  await open(page, { query: '?off=colours' }); await expect(button(page, '中を歩く')).toBeVisible(); await expect(button(page, '色の確認')).toHaveCount(0);
+});

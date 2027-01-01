@@ -1,19 +1,27 @@
 // ArchView360 — shape review: how fine a room is drawn for someone who walks in it.
 //
-//   light     as before: lit, no reflections, no shades. Also used from outside, in a cut and in VR.
+//   light     lit, no reflections, no shades. Also used from outside, in a cut and in VR.
 //   standard  the gloss of the glb (roughness, metal, normal maps) under a plain room light, shades
-//             where surfaces meet (under furniture, along walls), sharper pictures at a low angle.
+//             where surfaces meet (under furniture, along walls), a soft shadow under the furniture,
+//             sharper pictures at a low angle.
 //   high      the same, finer; pictures with a little relief; round things that are made of flat faces lit
-//             as round (shape-smooth.js); and the glass that takes the most of the view reflects the room:
-//             soft while one moves, clear a moment after one stops.
+//             as round (shape-smooth.js); a faint glow round what shines; and the glass that takes the most
+//             of the view reflects the room: soft while one moves, clear a moment after one stops.
+//
+// The room light is set so that a surface comes out near the colour that the glb gives it, whichever way
+// it faces: a white ceiling is white. tests/e2e/walkthrough-gltf-light.spec.js holds it to that with a
+// colour chart. Only what is brighter than 0.8 is eased towards white; below that no colour is bent.
 //
 // Nothing is written into the glb or its light materials: a second material is made for each, and
 // the meshes change over. Everything made here is freed again with the model. What goes wrong
 // (no memory for a picture, a shader, a lost graphics card, too slow) ends in `light`, once said.
 //
-// Shades: the depth of what is solid, drawn once more, tells where a point is hemmed in (scalable
-// ambient obscurance, McGuire et al. 2012). Drawn new whenever the eye or a door moves, so a door
-// leaves no shade behind.
+// Shades: the depth of what is solid and the way it faces, drawn first, tell where a point is hemmed in
+// (scalable ambient obscurance, McGuire et al. 2012). Drawn new whenever the eye or a door moves, so a door
+// leaves no shade behind. They take from the light of the room only: what shines, and glass, stay as they are.
+//
+// Shadow: one light from straight above, seen by nothing higher than a door, so that walls, beams and
+// ceilings throw none. It is drawn when something comes, goes or moves, or the eye gets far, not per picture.
 
 import * as THREE from 'three';
 import { softNormals } from './shape-smooth.js';
@@ -23,13 +31,15 @@ const nameOf = (m) => MODES.find(([k]) => k === m)[1];
 const KEY = 'gw-quality';             // what was chosen on this device
 
 const SPEC = {
-  standard: { scale: 0.5, pixels: 1.3e6, samples: 9 },   // of the shades: their size against the picture, and at most
-  high: { scale: 1, pixels: 4.2e6, samples: 16 },
+  standard: { scale: 0.5, pixels: 1.3e6, samples: 12, shadow: 1024 }, // of the shades: their size against the picture, and at most; px of the shadow
+  high: { scale: 1, pixels: 4.2e6, samples: 24, shadow: 2048 },
 };
 const COARSE = 2.6e6;                 // pixels of the picture itself: only when `standard` is too slow at its full size
-const SHADE = { radius: 0.7, strength: 0.19, deep: 0.5, reach: 30 }; // m, -, how dark at most, m
-const ROOM = { env: 0.3, sky: 1.25, sun: 1.0 };           // the room light, and what is left of the other two
-const GLASS = { rough: 0.06, env: 2 };                     // clear, and the glb says nothing better than "matt"
+const SHADE = { radius: 0.45, strength: 0.19, deep: 0.5, reach: 30 }; // m, -, how dark at most, m
+const ROOM = { env: 0.25, metal: 2.4, sky: 1.05, ground: 2.14, top: 0.65 }; // the gloss, how much more of it on metal (that has no colour but what it mirrors), the light all round: from above, from below against that, and the one that throws the shadow
+const SHADOW = { height: 2.1, below: 0.9, area: 32, slack: 3, blur: 0.08, step: 0.6, rest: 120 }; // m above the floor and under it; m square round the eye; m that the eye may leave its middle; m; m up or down; ms between two while something moves
+const GLOW = { least: 0.25, much: 0.3 };                  // how bright a face must shine, how much of it spreads
+const GLASS = { rough: 0.06, env: 2.4 };                   // clear, and the glb says nothing better than "matt"
 const RELIEF = 0.0012;                // m between the dark and the bright of a picture
 const STILL = 150;                    // ms without moving: one stands
 const SOFT = { small: 0.5, wide: 1 / 100, look: 200, wait: 400, in: 350, out: 180, clear: 600, blur: 250 }; // the reflection on the way: its size against the clear one; how far it is blurred, of its width; ms between two looks which glass it is, and at most for the answer; ms to come, to go, to get clear and to get soft again
@@ -37,6 +47,8 @@ const SPARE = 6;                      // ms of a picture that may go into the ro
 const MIRROR = { size: 1024, triangles: 4e4, planes: 12, far: 15, least: 0.01, rough: 0.4 }; // px; of clear faces, at most; how many planes are looked at; m; share of the view; frosted glass shows no picture
 const SLOW = { ms: 50, over: 3000, wait: 1500 };           // the middle frame of so many ms takes longer than this: one step down
 const SOLID = 10; const SEEN = 11;    // layers: what casts shades; what a glass shows (VR uses 1 and 2)
+const EASE = `{ vec3 c = gl_FragColor.rgb; float p = max(c.r, max(c.g, c.b)); // up to 0.8 as it is; above, towards white, never past it
+  if (p > 0.8) { float q = 1.0 - 0.04 / (p - 0.6); c *= q / p; gl_FragColor.rgb = mix(c, vec3(q), 1.0 - 1.0 / (0.15 * (p - q) + 1.0)); } }`;
 
 const quad = (fragmentShader, uniforms, more = {}) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, toneMapped: false, uniforms: Object.fromEntries(Object.entries(uniforms).map(([k, value]) => [k, { value }])),
   vertexShader: 'varying vec2 at; void main() { at = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }', fragmentShader, ...more });
@@ -45,16 +57,20 @@ const DEPTH = `
   uniform sampler2D depth; uniform vec2 range; varying vec2 at;
   float away(vec2 p) { float d = texture2D(depth, p).x; return range.x * range.y / (range.y - (range.y - range.x) * d); } // m in front of the eye`;
 const SHADES = `${DEPTH}
-  uniform vec2 px, open; uniform float scale;
+  uniform sampler2D facing; uniform vec2 px, open; uniform float scale;
   vec3 place(vec2 p, float z) { return vec3((p * 2.0 - 1.0) * open * z, -z); }
   void main() {
     float z = away(at); gl_FragColor = vec4(1.0);
     float r = RADIUS * scale / z; if (z > REACH || r < 2.0) return;
     vec3 c = place(at, z);
-    float zl = away(at - vec2(px.x, 0.0)), zr = away(at + vec2(px.x, 0.0)), zd = away(at - vec2(0.0, px.y)), zu = away(at + vec2(0.0, px.y));
-    vec3 dx = abs(zl - z) < abs(zr - z) ? c - place(at - vec2(px.x, 0.0), zl) : place(at + vec2(px.x, 0.0), zr) - c;
-    vec3 dy = abs(zd - z) < abs(zu - z) ? c - place(at - vec2(0.0, px.y), zd) : place(at + vec2(0.0, px.y), zu) - c;
-    vec3 n = normalize(cross(dx, dy));
+    vec3 n = texture2D(facing, at).xyz * 2.0 - 1.0;
+    if (abs(dot(n, n) - 1.0) > 0.3) { // a mesh without normals: from the depth beside it
+      float zl = away(at - vec2(px.x, 0.0)), zr = away(at + vec2(px.x, 0.0)), zd = away(at - vec2(0.0, px.y)), zu = away(at + vec2(0.0, px.y));
+      vec3 dx = abs(zl - z) < abs(zr - z) ? c - place(at - vec2(px.x, 0.0), zl) : place(at + vec2(px.x, 0.0), zr) - c;
+      vec3 dy = abs(zd - z) < abs(zu - z) ? c - place(at - vec2(0.0, px.y), zd) : place(at + vec2(0.0, px.y), zu) - c;
+      n = cross(dx, dy);
+    }
+    n = normalize(n);
     r = min(r, 160.0);
     float turn = 6.2831853 * fract(52.9829189 * fract(dot(floor(gl_FragCoord.xy), vec2(0.06711056, 0.00583715))));
     float sum = 0.0;
@@ -92,12 +108,18 @@ const MIRRORED = `
     }
     gl_FragColor = linearToOutputTexel(vec4(c, 1.0)); gl_FragColor.a = show * min(0.1 + 0.9 * f, 0.5);
   }`;
-const LAY = 'uniform sampler2D shades; varying vec2 at; void main() { gl_FragColor = vec4(texture2D(shades, at).xxx, 1.0); }';
+// What shines, by itself, where nothing solid is in front of it; then spread, twice, the second time wider.
+const SHINES = `uniform sampler2D depth, map; uniform vec2 range, px; uniform vec3 color; uniform bool pictured; varying float z; varying vec2 st;
+  void main() { float d = texture2D(depth, gl_FragCoord.xy * px).x; float s = range.x * range.y / (range.y - (range.y - range.x) * d); if (z > s + 0.03 + 0.01 * z) discard;
+    gl_FragColor = vec4(min(color * (pictured ? texture2D(map, st).rgb : vec3(1.0)), vec3(1.0)), 1.0); }`;
+const SPREAD = `uniform sampler2D from; uniform vec2 px; varying vec2 at;
+  void main() { vec4 s = vec4(0.0); float all = 0.0; for (int i = -6; i <= 6; i++) { float w = exp(-float(i * i) / 12.0); s += w * texture2D(from, at + float(i) * px); all += w; } gl_FragColor = s / all; }`;
+const SHED = 'uniform sampler2D near, wide; uniform float much; varying vec2 at; void main() { gl_FragColor = vec4(much * (0.5 * texture2D(near, at).rgb + 1.3 * texture2D(wide, at).rgb), 1.0); }';
 
 // A plain lit room, seen from its middle, for the gloss: light panels on a pale ceiling, grey walls, a darker floor.
 function roomLight(renderer) {
   const room = new THREE.Scene(); const made = [];
-  const add = (geo, value, x, y, z) => { const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }); mat.color.setRGB(value, value, value * 0.98); const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); room.add(m); made.push(geo, mat); };
+  const add = (geo, value, x, y, z) => { const mat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }); mat.color.setRGB(value, value, value); const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); room.add(m); made.push(geo, mat); };
   const flat = (w, d) => new THREE.PlaneGeometry(w, d).rotateX(Math.PI / 2);
   add(new THREE.BoxGeometry(12, 5, 12), 0.5, 0, 0, 0); add(flat(11.9, 11.9), 0.85, 0, 2.45, 0); add(flat(11.9, 11.9), 0.3, 0, -2.45, 0);
   for (const x of [-3.6, 0, 3.6]) add(flat(0.9, 9), 4.5, x, 2.4, 0);
@@ -105,7 +127,8 @@ function roomLight(renderer) {
   try { return make.fromScene(room, 0.03); } finally { make.dispose(); for (const x of made) x.dispose(); }
 }
 
-// host = { scene, canvas, renderer, lights: { sky, sun }, message(text), optional(node), left(node) }
+// host = { scene, canvas, renderer, lights: { sky, sun }, usual(), floorY(), message(text), optional(node), left(node) }
+//   usual: gives the two lights back what they are in `light`; floorY: the floor that one stands on (m)
 //   optional: it belongs to a design option (shape-compare.js); left: to one that is not chosen now
 export function createQuality(host) {
   const { scene, renderer } = host; const gl = renderer.getContext();
@@ -121,6 +144,8 @@ export function createQuality(host) {
   let aim = null;                     // the one that should
   let show = 0; let clear = 0;        // how much of the reflection is there, and how clear it is, 0 to 1
   let dirty = true;                   // the room or the eye moved since the reflection was drawn
+  let throws = true; let thrown = 0;  // the shadow is to be drawn again; when it was
+  let glows = true;                   // and so is the glow
   let tick = 0; let looked = 0; let settled = -1; let asked = null; // the last picture; the last look which glass; the stop it was done for; a look that is on its way
   let glide = true; let moving = 0;   // also on the way (not when that is too slow); how many of the timed pictures had it
   let work = null;                    // the round things still to be worked out
@@ -143,13 +168,21 @@ export function createQuality(host) {
     const glass = l.see && !l.maps.roughnessMap; // clear: gloss, unless the glb says how much
     const f = new THREE.MeshStandardMaterial({ color: m.color, map: m.map, side: m.side, transparent: m.transparent, opacity: m.opacity, depthWrite: m.depthWrite, alphaTest: m.alphaTest,
       polygonOffset: m.polygonOffset, polygonOffsetFactor: m.polygonOffsetFactor, polygonOffsetUnits: m.polygonOffsetUnits,
-      roughness: glass && l.rough === 1 ? GLASS.rough : l.rough, metalness: l.metal, ...l.maps, envMap: kit.room.texture, envMapIntensity: ROOM.env * (glass ? GLASS.env : 1 + l.metal) });
+      roughness: glass && l.rough === 1 ? GLASS.rough : l.rough, metalness: l.metal, ...l.maps, envMap: kit.room.texture, envMapIntensity: ROOM.env * (glass ? GLASS.env : 1 + ROOM.metal * l.metal) });
     if (l.emissive) { f.emissive.copy(l.emissive); f.emissiveIntensity = l.glow; }
     if (l.maps.normalMap && l.normalScale) f.normalScale.copy(l.normalScale);
     if (l.maps.aoMap) f.aoMapIntensity = l.aoMapIntensity;
-    f.onBeforeCompile = roundly;
+    f.onBeforeCompile = lit; if (!l.see && !m.transparent) f.defines.SHADED = '';
     f.userData.see = m.userData.see; f.userData.relief = !!m.map && !l.maps.normalMap && !l.see && !m.transparent && !m.alphaTest;
     fine.set(m, f); return f;
+  }
+  // The shades take from the light all round, not from what shines; and what is too bright is eased.
+  const shade = { shades: { value: null }, shadesPx: { value: new THREE.Vector2() }, shaded: { value: 0 } };
+  function lit(s) {
+    roundly(s); Object.assign(s.uniforms, shade);
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n#ifdef SHADED\nuniform sampler2D shades; uniform vec2 shadesPx; uniform float shaded;\n#endif')
+      .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n#ifdef SHADED\nif (shaded > 0.5) { float a = texture2D(shades, gl_FragCoord.xy * shadesPx).x; a *= a; reflectedLight.indirectDiffuse *= a; reflectedLight.indirectSpecular *= a; }\n#endif')
+      .replace('#include <tonemapping_fragment>', EASE);
   }
   // Lit by the second normals where a mesh has them and they are not 0.
   function roundly(s) { s.vertexShader = s.vertexShader.replace('#include <common>', '#ifdef ROUND\nattribute vec4 round4;\n#endif\n#include <common>').replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\n#ifdef ROUND\nif (dot(round4.xyz, round4.xyz) > 0.25) objectNormal = round4.xyz;\n#endif'); }
@@ -162,8 +195,27 @@ export function createQuality(host) {
       const see = o.isMesh && [].concat(o.material).some((m) => m.transparent); const holes = o.isMesh && [].concat(o.material).some((m) => m.alphaTest > 0);
       for (const [layer, is] of [[SOLID, o.isMesh && !see && !holes], [SEEN, !see]]) if (on && is) o.layers.enable(layer); else o.layers.disable(layer);
     }
-    for (const l of [host.lights.sky, host.lights.sun]) if (on) l.layers.enable(SEEN); else l.layers.disable(SEEN);
-    host.lights.sky.intensity = on ? kit.sky * ROOM.sky / 2 : host.lights.sky.intensity; host.lights.sun.intensity = on ? kit.sun * ROOM.sun / 1.6 : host.lights.sun.intensity;
+    const { sky, sun } = host.lights; if (on) sky.layers.enable(SEEN); else sky.layers.disable(SEEN);
+    if (on) { sky.intensity = ROOM.sky; sky.groundColor.setScalar(ROOM.ground); } else host.usual();
+    if (on) sun.visible = false;
+  }
+
+  // ---- the shadow under the furniture
+  function overhead(on, px = 0) {
+    const l = kit?.top; renderer.shadowMap.enabled = on; for (const o of meshes()) if (o.isMesh) { o.castShadow = on && ![].concat(o.material).some((m) => m.transparent || m.alphaTest > 0); o.receiveShadow = on; }
+    if (!on) { if (l) { scene.remove(l, l.target); l.shadow.map?.dispose(); l.shadow.map = null; } return; }
+    renderer.shadowMap.type = THREE.PCFShadowMap; renderer.shadowMap.autoUpdate = false; scene.add(l, l.target); l.layers.enable(SEEN);
+    if (l.shadow.mapSize.x !== px) { l.shadow.map?.dispose(); l.shadow.map = null; l.shadow.mapSize.set(px, px); }
+    l.userData.at = null; throws = true;
+  }
+  function throwShadow(cam, t) {
+    const l = kit.top; const eye = eyeAt(cam); const y = host.floorY?.() ?? eye.y - 1.5; const at = l.userData.at;
+    if (!at || Math.abs(y - at.y) > SHADOW.step || Math.max(Math.abs(eye.x - at.x), Math.abs(eye.z - at.z)) > SHADOW.slack) {
+      l.userData.at = new THREE.Vector3(eye.x, y, eye.z); throws = true; thrown = 0;
+      l.position.set(eye.x, y + SHADOW.height, eye.z); l.target.position.set(eye.x, y, eye.z); l.updateMatrixWorld(); l.target.updateMatrixWorld();
+    }
+    if (!throws || t - thrown < SHADOW.rest) return;
+    throws = false; thrown = t; renderer.shadowMap.needsUpdate = true;
   }
   // Relief: only in `high`.
   function relief(on) { for (const f of fine.values()) if (f.userData.relief && !!f.bumpMap !== on) { f.bumpMap = on ? f.map : null; f.bumpScale = RELIEF; f.needsUpdate = true; } }
@@ -199,19 +251,20 @@ export function createQuality(host) {
     return t;
   }
   function begin() {
-    kit = { room: null, targets: {}, made: [], sky: host.lights.sky.intensity, sun: host.lights.sun.intensity };
+    kit = { room: null, targets: {}, made: [] };
     kit.room = roomLight(renderer);
     kit.screen = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); kit.screen.frustumCulled = false; kit.made.push(kit.screen.geometry);
     kit.stage = new THREE.Scene().add(kit.screen); kit.flat = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    kit.solid = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false }); kit.eye = new THREE.PerspectiveCamera(); kit.eye.matrixAutoUpdate = false; kit.eye.matrixWorldAutoUpdate = false;
-    kit.made.push(kit.solid);
+    kit.solid = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false }); kit.facing = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide, blending: THREE.NoBlending }); kit.eye = new THREE.PerspectiveCamera(); kit.eye.matrixAutoUpdate = false; kit.eye.matrixWorldAutoUpdate = false;
+    kit.made.push(kit.solid, kit.facing);
+    const top = kit.top = new THREE.DirectionalLight(0xffffff, ROOM.top); top.castShadow = true; const half = SHADOW.area / 2; // straight down; `height` is where its view begins
+    top.shadow.camera.up.set(0, 0, -1); Object.assign(top.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 0, far: SHADOW.height + SHADOW.below }); top.shadow.camera.updateProjectionMatrix(); top.shadow.bias = -0.0008; top.shadow.normalBias = 0.02;
   }
   function shaders(spec) {
-    if (kit.spec === spec) return; kit.spec = spec; for (const k of ['shades', 'soften', 'lay']) kit[k]?.dispose();
+    if (kit.spec === spec) return; kit.spec = spec; for (const k of ['shades', 'soften']) kit[k]?.dispose();
     const range = new THREE.Vector2(); const fixed = (v) => v.toFixed(4);
-    kit.shades = quad(SHADES, { depth: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), STRENGTH: fixed(SHADE.strength), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, TURNS: '7.0' } });
+    kit.shades = quad(SHADES, { depth: null, facing: null, range, px: new THREE.Vector2(), open: new THREE.Vector2(), scale: 1 }, { defines: { RADIUS: fixed(SHADE.radius), REACH: fixed(SHADE.reach), STRENGTH: fixed(SHADE.strength), DEEP: fixed(SHADE.deep), SAMPLES: spec.samples, TURNS: '7.0' } });
     kit.soften = quad(SOFTEN, { depth: null, range, shades: null, px: new THREE.Vector2() });
-    kit.lay = quad(LAY, { shades: null }, { transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.SrcColorFactor });
   }
   function fit() { // the size of the canvas and of what is drawn beside it
     const spec = SPEC[now]; const w = host.canvas.clientWidth || window.innerWidth; const h = host.canvas.clientHeight || window.innerHeight;
@@ -239,11 +292,41 @@ export function createQuality(host) {
   }
   function drawShades(cam) {
     const { depth, a, b } = kit.targets; const W = depth.width; const H = depth.height; const P = cam.projectionMatrix.elements;
-    scene.overrideMaterial = kit.solid; scene.background = null; draw(scene, eyeOf(cam, SOLID), depth); scene.overrideMaterial = null;
-    const s = kit.shades.uniforms; s.depth.value = kit.soften.uniforms.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.scale.value = H * P[5] / 2;
+    scene.overrideMaterial = kit.facing; scene.background = null; draw(scene, eyeOf(cam, SOLID), depth); scene.overrideMaterial = null;
+    const s = kit.shades.uniforms; s.facing.value = depth.texture; s.depth.value = kit.soften.uniforms.depth.value = depth.depthTexture; s.range.value.set(cam.near, cam.far); s.px.value.set(1 / W, 1 / H); s.open.value.set(1 / P[0], 1 / P[5]); s.scale.value = H * P[5] / 2;
     cover(kit.shades, a);
     const u = kit.soften.uniforms; u.shades.value = a.texture; u.px.value.set(1 / W, 0); cover(kit.soften, b); u.shades.value = b.texture; u.px.value.set(0, 1 / H); cover(kit.soften, a);
   }
+
+  // ---- what shines: a faint glow round it. Its faces are drawn by themselves, small, so the room is not drawn again.
+  function lamps() {
+    const stage = new THREE.Scene(); const by = new Map();
+    for (const o of meshes()) {
+      if (!o.isMesh || Array.isArray(o.material)) continue; const f = o.material; const e = f.emissive; if (!e || Math.max(e.r, e.g, e.b) * f.emissiveIntensity < GLOW.least) continue;
+      if (!by.has(f)) by.set(f, new THREE.ShaderMaterial({ side: THREE.DoubleSide, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+        uniforms: { depth: { value: null }, range: { value: new THREE.Vector2() }, px: { value: new THREE.Vector2() }, color: { value: e.clone().multiplyScalar(f.emissiveIntensity) }, map: { value: f.emissiveMap }, turn: { value: f.emissiveMap ? (f.emissiveMap.updateMatrix(), f.emissiveMap.matrix) : new THREE.Matrix3() }, pictured: { value: !!f.emissiveMap } },
+        vertexShader: `uniform mat3 turn; ${f.emissiveMap?.channel === 1 ? 'attribute vec2 uv1; ' : ''}varying float z; varying vec2 st; void main() { st = (turn * vec3(${f.emissiveMap?.channel === 1 ? 'uv1' : 'uv'}, 1.0)).xy; vec4 p = modelViewMatrix * vec4(position, 1.0); z = -p.z; gl_Position = projectionMatrix * p; }`, fragmentShader: SHINES }));
+      const m = new THREE.Mesh(o.geometry, by.get(f)); m.matrixAutoUpdate = false; m.userData.of = o; stage.add(m);
+    }
+    kit.lamps = { stage, mats: [...by.values()] };
+  }
+  function drawGlow(cam) {
+    if (!kit.lamps) lamps(); const { stage, mats } = kit.lamps; if (!mats.length) return;
+    if (glows) {
+      glows = false; const T = kit.targets; const W = Math.max(8, size.x >> 2); const H = Math.max(8, size.y >> 2); let any = false;
+      for (const m of stage.children) { m.visible = visible(m.userData.of); if (m.visible) { any = true; m.matrix.copy(m.userData.of.matrixWorld); m.matrixWorldNeedsUpdate = true; } }
+      kit.lamps.any = any; if (!any) return;
+      if (T.near?.width !== W || T.near.height !== H) { for (const k of ['near', 'near2', 'wide', 'wide2']) { T[k]?.dispose(); delete T[k]; } const o = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, type: gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float') ? THREE.HalfFloatType : THREE.UnsignedByteType }; T.near = target(W, H, o); T.near2 = target(W, H, o); T.wide = target(Math.max(2, W >> 2), Math.max(2, H >> 2), o); T.wide2 = target(Math.max(2, W >> 2), Math.max(2, H >> 2), o); }
+      for (const m of mats) { const u = m.uniforms; u.depth.value = T.depth.depthTexture; u.range.value.set(cam.near, cam.far); u.px.value.set(1 / W, 1 / H); }
+      const e = eyeOf(cam, 0); const c = renderer.getClearColor(new THREE.Color()); const a = renderer.getClearAlpha(); renderer.setClearColor(0x000000, 1); try { draw(stage, e, T.near); } finally { renderer.setClearColor(c, a); }
+      kit.spread ||= quad(SPREAD, { from: null, px: new THREE.Vector2() }); const s = kit.spread.uniforms;
+      for (const [from, to, x, y] of [[T.near, T.near2, 1, 0], [T.near2, T.near, 0, 1], [T.near, T.wide2, 3, 0], [T.wide2, T.wide, 0, 1.5]]) { s.from.value = from.texture; s.px.value.set(x / from.width, y / from.height); cover(kit.spread, to); }
+    }
+    if (!kit.lamps.any) return;
+    kit.shed ||= quad(SHED, { near: null, wide: null, much: GLOW.much }, { transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneMinusDstColorFactor, blendDst: THREE.OneFactor });
+    kit.shed.uniforms.near.value = kit.targets.near.texture; kit.shed.uniforms.wide.value = kit.targets.wide.texture; renderer.autoClear = false; cover(kit.shed, null);
+  }
+  function unlamp() { if (!kit) return; for (const m of kit.lamps?.mats || []) m.dispose(); kit.lamps = null; for (const k of ['near', 'near2', 'wide', 'wide2']) { kit.targets[k]?.dispose(); delete kit.targets[k]; } }
 
   // ---- glass that reflects. The planes of all clear faces, each with its triangles.
   // Frosted, also where only a picture says so (its green, on the whole).
@@ -334,7 +417,7 @@ export function createQuality(host) {
     // what is behind the glass is cut off by the near side of the view (Lengyel 2005)
     const plane = new THREE.Plane(n, d - 0.004).applyMatrix4(e.matrixWorldInverse); const P = e.projectionMatrix.elements; const c = new THREE.Vector4(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
     const q = new THREE.Vector4((Math.sign(c.x) + P[8]) / P[0], (Math.sign(c.y) + P[9]) / P[5], -1, (1 + P[10]) / P[14]); c.multiplyScalar(2 / c.dot(q)); P[2] = c.x; P[6] = c.y; P[10] = c.z + 1; P[14] = c.w; e.projectionMatrixInverse.copy(e.projectionMatrix).invert();
-    draw(scene, e, T[name]);
+    const had = shade.shaded.value; shade.shaded.value = 0; try { draw(scene, e, T[name]); } finally { shade.shaded.value = had; } // the shades lie where the eye sees them, not here
     const u = kit.glass.uniforms; u.room.value = T[name].texture; u.n.value.copy(n); u.px.value.set(1 / size.x, 1 / size.y);
     for (const m of kit.panes.children) { m.visible = visible(m.userData.of); m.matrix.copy(m.userData.of.matrixWorld); } kit.panes.updateMatrixWorld(true);
     shown.from = name; dirty = false;
@@ -379,14 +462,13 @@ export function createQuality(host) {
   // ---- in and out
   function off() {
     plain(); if (now === 'light') return; now = 'light';
-    change(false); sharpen(false); round(false); drop(); renderer.debug.onShaderError = null;
-    if (kit) { host.lights.sky.intensity = kit.sky; host.lights.sun.intensity = kit.sun; }
+    overhead(false); change(false); sharpen(false); round(false); drop(); renderer.debug.onShaderError = null;
     if (ratio !== null) { const r = ratio; ratio = null; if (Math.abs(renderer.getPixelRatio() - r) > 1e-3) renderer.setPixelRatio(r); }
   }
   function free() {
     off(); unround(); frost.clear(); aim = null; for (const f of fine.values()) { f.map = f.bumpMap = null; f.dispose(); } fine.clear(); back.clear();
-    letGo();
-    if (kit) { kit.room?.dispose(); for (const t of Object.values(kit.targets)) { t.depthTexture?.dispose(); t.dispose(); } for (const x of [...kit.made, kit.shades, kit.soften, kit.lay, kit.glass]) x?.dispose(); kit = null; }
+    letGo(); unlamp(); shade.shades.value = null; shade.shaded.value = 0;
+    if (kit) { kit.room?.dispose(); kit.top?.dispose(); for (const t of Object.values(kit.targets)) { t.depthTexture?.dispose(); t.dispose(); } for (const x of [...kit.made, kit.shades, kit.soften, kit.glass, kit.spread, kit.shed]) x?.dispose(); kit = null; }
   }
   function fail(why) { free(); mode = 'light'; trouble = null; host.message(`画質を「軽量」に戻しました：${why}`); host.changed(); }
   function on(m) {
@@ -396,7 +478,7 @@ export function createQuality(host) {
       if (!kit) begin();
       now = m;
       if (from === 'light') change(true);
-      relief(m === 'high'); round(m === 'high'); if (m !== 'high') { plain(); unround(); for (const k of ['mirror', 'glance', 'vote']) { kit.targets[k]?.dispose(); delete kit.targets[k]; } } shaders(SPEC[m]); fit(); plain(); drop(); aim = null; stale = dirty = true; times = []; moving = 0; since = performance.now(); before = 0; movedAt = tick = since; looked = 0; clear = 0; settled = -1;
+      relief(m === 'high'); round(m === 'high'); if (m !== 'high') { plain(); unround(); unlamp(); for (const k of ['mirror', 'glance', 'vote']) { kit.targets[k]?.dispose(); delete kit.targets[k]; } } shaders(SPEC[m]); fit(); overhead(true, SPEC[m].shadow); plain(); drop(); aim = null; stale = dirty = glows = true; times = []; moving = 0; since = performance.now(); before = 0; movedAt = tick = since; looked = 0; clear = 0; settled = -1;
     } catch (e) { console.warn('shape-quality:', e); if (now === 'light') now = m; fail(String(e.message || e)); }
   }
   host.canvas.addEventListener('webglcontextlost', () => { if (now !== 'light' || kit) { free(); mode = 'light'; kit = null; trouble = null; host.lost = true; } });
@@ -425,31 +507,36 @@ export function createQuality(host) {
     due: (walks, away) => (walks ? mode : 'light') !== now || (away && !!kit),
     // Someone walks, or stopped -> it changed. away: VR needs the memory
     control(walks, away) { if (!this.due(walks, away)) return false; if (walks && mode !== 'light') on(mode); else off(); if (mode === 'light' || away) free(); return true; },
-    resize() { if (now !== 'light') { try { fit(); stale = dirty = true; movedAt = performance.now(); } catch (e) { fail(String(e.message || e)); } } },
-    touch() { stale = dirty = true; movedAt = performance.now(); }, // something in the room moves
+    resize() { if (now !== 'light') { try { fit(); stale = dirty = glows = true; movedAt = performance.now(); } catch (e) { fail(String(e.message || e)); } } },
+    touch() { stale = dirty = glows = throws = true; movedAt = performance.now(); }, // something in the room moves
     regroup,
-    changed() { stale = dirty = true; settled = -1; }, // something came or went, was marked or not: at once, no softening
+    changed() { stale = dirty = glows = throws = true; settled = -1; thrown = 0; }, // something came or went, was marked or not: at once, no softening
     // Before the picture is drawn.
     before(cam) {
       calls = 0; if (now === 'light') return;
       if (trouble) { fail(trouble); return; }
       const t = performance.now(); pace(t); if (now === 'light' || mode !== now) return;
       cam.updateWorldMatrix(true, false);
-      if (!last.equals(cam.matrixWorld) || !lastView.equals(cam.projectionMatrix)) { last.copy(cam.matrixWorld); lastView.copy(cam.projectionMatrix); this.touch(); }
+      if (!last.equals(cam.matrixWorld) || !lastView.equals(cam.projectionMatrix)) { last.copy(cam.matrixWorld); lastView.copy(cam.projectionMatrix); stale = dirty = glows = true; movedAt = t; }
       sharpen(true);
-      if (now !== 'high') return;
       try {
-        if (work) { const end = performance.now() + SPARE; while (work && performance.now() < end) if (work.next().done) work = null; }
-        scene.updateMatrixWorld(); aside(() => mirror(cam, t));
+        scene.updateMatrixWorld(); throwShadow(cam, t);
+        if (now === 'high') {
+          if (work) { const end = performance.now() + SPARE; while (work && performance.now() < end) if (work.next().done) work = null; }
+          aside(() => mirror(cam, t));
+        }
+        if (stale) { aside(() => drawShades(cam)); stale = false; }
+        shade.shades.value = kit.targets.a.texture; shade.shadesPx.value.set(1 / size.x, 1 / size.y); shade.shaded.value = 1;
       } catch (e) { console.warn('shape-quality:', e); fail(String(e.message || e)); }
     },
-    // After it: the shades are laid over it.
+    // After it: the glow is laid over it.
     after(cam) {
       if (now === 'light') return;
       calls += renderer.info.render.calls;
-      try { aside(() => { if (stale) { drawShades(cam); stale = false; } renderer.autoClear = false; kit.lay.uniforms.shades.value = kit.targets.a.texture; cover(kit.lay, null); }); renderer.info.render.calls = calls; } catch (e) { console.warn('shape-quality:', e); fail(String(e.message || e)); }
+      if (now === 'high') try { aside(() => drawGlow(cam)); } catch (e) { console.warn('shape-quality:', e); fail(String(e.message || e)); return; }
+      renderer.info.render.calls = calls;
     },
     slow: SLOW,
-    state: () => ({ mode, now, glass: shown && { normal: shown.normal.toArray(), at: shown.at, area: shown.area, show: ease(show), clear: ease(clear), from: shown.from }, targets: kit ? Object.keys(kit.targets).length : 0, fine: fine.size, sharp: sharp.size, round: work ? null : [...meshes()].filter((o) => o.isMesh && o.geometry.attributes.round4).length, glide, ratio: renderer.getPixelRatio() }),
+    state: () => ({ mode, now, glass: shown && { normal: shown.normal.toArray(), at: shown.at, area: shown.area, show: ease(show), clear: ease(clear), from: shown.from }, targets: kit ? Object.keys(kit.targets).length : 0, lamps: kit?.lamps ? kit.lamps.stage.children.length : 0, shadow: kit?.top.shadow.map ? kit.top.shadow.mapSize.x : 0, fine: fine.size, sharp: sharp.size, round: work ? null : [...meshes()].filter((o) => o.isMesh && o.geometry.attributes.round4).length, glide, ratio: renderer.getPixelRatio() }),
   };
 }

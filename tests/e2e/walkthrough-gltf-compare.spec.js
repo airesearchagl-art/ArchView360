@@ -327,3 +327,14 @@ test('fine quality: the glass of an option comes and goes with it', async ({ pag
   await key(page, 'compare:colour:blue').click(); await expect.poll(async () => !!(await glass()), { timeout: 60000 }).toBe(true);
   expect(await gw(page, () => window.__gw.review.quality().mode)).toBe('high'); expect(errors).toEqual([]);
 });
+
+test('fine quality: a shutter of glass that belongs to an option reflects before any option was chosen', async ({ page }) => {
+  test.setTimeout(180000);
+  const change = (j) => { // the curtain is the only glass
+    const see = j.materials.findIndex((m) => m.alphaMode === 'BLEND'); const at = (n) => j.meshes[n.mesh].primitives[0];
+    for (const n of j.nodes) if (n.extras?.category === '間仕切り') at(n).material = 0; else if (n.extras?.shutter?.role === 'curtain') { at(n).material = see; n.extras.compare = { in: { duct: ['now'] } }; }
+  };
+  const errors = await open(page, { change }); await scene(page, '室内'); await button(page, 'この視点から歩く').click(); await button(page, '高精細').click();
+  const glass = () => gw(page, () => window.__gw.review.quality().glass); await page.waitForTimeout(1500); expect(!!(await glass())).toBe(false);
+  await button(page, '閉鎖').click(); await expect.poll(async () => !!(await glass()), { timeout: 60000 }).toBe(true); expect(errors).toEqual([]);
+});
