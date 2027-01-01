@@ -35,7 +35,7 @@ test('a groove between two battens is darker than they are; the battens keep the
     const p = await look(page, '桟', quality); // straight on: the groove is open to the eye
     for (const i of [7, 8, 9]) {
       const y = first + i * pitch; const on = p.bright([deep, y + wide / 2, 1500]); const groove = p.bright([2, y + (wide + pitch) / 2, 1500]); const next = p.bright([deep, y + pitch + wide / 2, 1500]);
-      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next), `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThanOrEqual(6);
+      expect(groove, `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThan(Math.min(on, next) * (quality === '標準' ? 0.96 : 0.9)); expect(Math.abs(on - next), `${quality} ${i}: ${on} ${groove} ${next}`).toBeLessThanOrEqual(9); // of 765: the groove spreads a little over them at this small size
     }
   }
   expect(errors).toEqual([]);
@@ -51,15 +51,18 @@ test('a broad and deep groove is clearly darker than its battens from 4 m', asyn
   expect(errors).toEqual([]);
 });
 
-test('a wall behind rods and a hollow in a wall are no grooves', async ({ page }) => {
+test('a wall behind rods, a hollow in a wall and the corners of a frame are no grooves', async ({ page }) => {
   const errors = await open(page); const { y, radius, half } = lib.NICHE;
   for (const quality of ['標準', '高精細']) {
     const p = await look(page, 'へこみ', quality); const open1 = p.bright([6000, 2800, 1500]);
     for (const rods of lib.RODS) { // where none of them hides the wall
       const spans = [...Array(rods.count)].flatMap((_, i) => [rods.off, rods.off + rods.wide].flatMap((d) => [0, rods.wide].map((w) => p.to([6000 - d, rods.first + i * rods.pitch + w, 1500])[0]))).reduce((l, x, i) => (i % 4 ? l[l.length - 1].push(x) : l.push([x]), l), []).map((l) => [Math.min(...l), Math.max(...l)]);
       const behind = []; for (let at = rods.first; at < rods.first + rods.count * rods.pitch; at += 4) { const [x] = p.to([6000, at, 1500]); if (!spans.some(([a, b]) => x > a - 1 && x < b + 1)) behind.push(p.bright([6000, at, 1500]) / open1); }
-      expect(behind.length).toBeGreaterThan(3); expect(Math.min(...behind), `${quality} ${rods.off} ${behind}`).toBeGreaterThan(0.8);
+      expect(behind.length).toBeGreaterThan(3); expect(Math.min(...behind), `${quality} ${rods.off} ${behind}`).toBeGreaterThan(rods.wide < 20 ? 0.93 : 0.8);
     }
+    const [f0, f1] = lib.FRAME.y.map((v, i) => v + (i ? -1 : 1) * lib.FRAME.wide), [g0, g1] = lib.FRAME.z.map((v, i) => v + (i ? -1 : 1) * lib.FRAME.wide); const middle = p.bright([6000, (f0 + f1) / 2, (g0 + g1) / 2]);
+    const corners = [30, 40, 50].flatMap((d) => [[f0 + d, g0 + d], [f1 - d, g0 + d], [f0 + d, g1 - d], [f1 - d, g1 - d]]).map(([a, b]) => p.bright([6000, a, b]) / middle);
+    expect(Math.min(...corners), `${quality} ${corners}`).toBeGreaterThan(0.85);
     const hollow = []; for (let a = -half * 0.8; a <= half * 0.8; a += 2) hollow.push(p.bright([5998 - radius * (1 - Math.cos(a * Math.PI / 180)), y + radius * Math.sin(a * Math.PI / 180), 1500]));
     expect(Math.min(...hollow) / Math.max(...hollow), `${quality} ${hollow}`).toBeGreaterThan(0.95);
   }
